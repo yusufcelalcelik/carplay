@@ -152,6 +152,12 @@ object ConnectionArbiter {
         if (wireless) actions?.giveBack(wireless = true, usb = false)
     }
 
+    /** Whether a USB attempt holds the arbiter right now (a live claim, not a leaked stale one). */
+    fun usbClaimLive(): Boolean = synchronized(this) {
+        val current = holder ?: return@synchronized false
+        current.owner == Owner.USB && clock() - current.sinceMs < ConnectionPriorityPolicy.STALE_CLAIM_MS
+    }
+
     /** Whether [claim] is still the attempt in flight. */
     fun holds(claim: Claim): Boolean = synchronized(this) { holder === claim }
 

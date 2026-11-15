@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStreamWriter
 import java.io.SyncFailedException
 import java.lang.reflect.Modifier
@@ -29,6 +30,20 @@ object FirmwareBtDump {
     const val DUMP_PREFIX = "btdump_"
     const val DONE_NAME = "DONE"
     const val REPORT_NAME = "report.txt"
+
+    /**
+     * Format of this dump, written into the DONE marker. Raise it when the report gains sections
+     * worth collecting again: [AutoDiagnosticsPolicy] re-runs the automatic dump while the newest
+     * marker on the drive is older. Version 1 was never written as a number (an unversioned DONE).
+     */
+    const val FORMAT_VERSION = 2
+    const val CAT_TIMEOUT_MS = 20_000L
+    const val SOCKET_CONNECT_TIMEOUT_MS = 1_500L
+
+    /** LocalSocket names probed (connect, no data) by the report. */
+    val SOCKET_NAMES = listOf("goc_spp", "goc_rfcom", "goc_serial", "bt_spp")
+    val SOCKET_NAMESPACES = listOf("RESERVED", "ABSTRACT", "FILESYSTEM")
+    val PROCESS_TOKENS = listOf("goc", "blue", "bt", "mtc", "sdsdk")
 
     const val PER_FILE_CAP = 60L * 1024 * 1024
     const val TOTAL_CAP = 250L * 1024 * 1024
@@ -78,6 +93,55 @@ object FirmwareBtDump {
     /** /dev entries worth listing: tty*, goc*, bt*. */
     fun matchesDevName(name: String): Boolean =
         listOf("tty", "goc", "bt").any { name.startsWith(it, ignoreCase = true) }
+
+    /** Whether a process command line is one the report lists. */
+    fun matchesProcess(cmdline: String): Boolean = cmdline.isNotBlank() && nameContainsAny(cmdline, PROCESS_TOKENS)
+
+    /** The address a [namespace] probe of [name] connects to; FILESYSTEM names the full path. */
+    fun socketAddressName(namespace: String, name: String): String =
+        if (namespace == "FILESYSTEM") "/dev/socket/$name" else name
+
+    /** The DONE marker text: the format version on the first line, then a timestamp. */
+    fun doneMarkerText(nowMs: Long): String = "$FORMAT_VERSION\ndone $nowMs\n"
+
+    /** The format version in a DONE marker's text, or null for an empty or unversioned (older) one. */
+    fun parseDoneVersion(text: String): Int? =
+        text.lineSequence().firstOrNull()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+    /** Why [copied] bytes do not make a copy of a file [expected] bytes long, or null when they do. */
+    fun verifyCopy(expected: Long, copied: Long): String? =
+        if (expected == copied) null else "copied $copied of $expected bytes"
+
+    /** The file name in one `ls -l` line (symlink target dropped), or null for a line without one. */
+    fun lsEntryName(line: String): String? {
+        val t = line.trim()
+        if (t.isEmpty() || t.startsWith("total ")) return null
+        val head = t.substringBefore(" -> ")
+        return head.substringAfterLast(' ').takeIf { it.isNotEmpty() && head.contains(' ') }
+    }
+
+    /**
+     * Streams [input] into [dest] and returns the byte count. Both ends are closed. Throws when more
+     * than [cap] bytes arrive; the caller deletes [dest] on any failure.
+     */
+    fun copyStream(input: InputStream, dest: File, cap: Long, interruptCheck: () -> Unit = {}): Long {
+        var copied = 0L
+        input.use { src ->
+            FileOutputStream(dest).use { output ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    interruptCheck()
+                    val n = src.read(buf)
+                    if (n < 0) break
+                    copied += n
+                    if (copied > cap) throw java.io.IOException("grew beyond the size cap ($cap bytes) while copying")
+                    output.write(buf, 0, n)
+                }
+                output.flush()
+            }
+        }
+        return copied
+    }
 
     /** A compiled framework artifact: .oat/.odex/.vdex/.art whose name has "framework" or "services". */
     fun isFrameworkArtifact(name: String): Boolean {
@@ -201,7 +265,7 @@ object FirmwareBtDump {
             }
             // Last step, only reached when every section ran to the end.
             FileOutputStream(File(dumpDir, DONE_NAME)).use {
-                it.write("done ${System.currentTimeMillis()}\n".toByteArray())
+                it.write(doneMarkerText(System.currentTimeMillis()).toByteArray())
                 it.flush()
                 try { it.fd.sync() } catch (_: SyncFailedException) {}
             }
@@ -277,6 +341,9 @@ object FirmwareBtDump {
             section("Binder servisleri") { binderServices() }
             section("Sistem özellikleri") { properties() }
             section("Dizin listeleri") { directoryListings() }
+            section("Soket dizini ve cihaz düğümleri") { socketAndDeviceNodes() }
+            section("Çalışan süreçler") { processes() }
+            section("LocalSocket yoklaması (veri gönderilmez)") { localSocketProbes() }
             section("Dosya kopyaları") { copies() }
             report.line()
             report.line("COMPLETE failedSteps=$failedSteps copiedBytes=${budget.used}")
@@ -500,6 +567,141 @@ object FirmwareBtDump {
             }
         }
 
+        // ---------------------------------------------------------------------- sockets and nodes
+
+        /** Runs [args] with a time limit; the output so far and whether it finished. Needs no root. */
+        private fun runCommand(args: Array<String>, limitMs: Long): Pair<String, Boolean> {
+            val process = Runtime.getRuntime().exec(args)
+            val text = StringBuffer()
+            val reader = Thread({
+                try {
+                    process.inputStream.bufferedReader().use { r ->
+                        val buf = CharArray(4096)
+                        while (true) {
+                            val n = r.read(buf)
+                            if (n < 0) break
+                            text.append(buf, 0, n)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }, "FirmwareBtDump-cmd")
+            reader.isDaemon = true
+            reader.start()
+            try {
+                reader.join(limitMs)
+            } catch (e: InterruptedException) {
+                process.destroy()
+                throw DumpInterrupted()
+            }
+            val finished = !reader.isAlive
+            if (!finished) { process.destroy(); try { reader.join(500) } catch (_: InterruptedException) {} }
+            return text.toString() to finished
+        }
+
+        private fun nodeFlags(f: File): String =
+            "canRead=${f.canRead()} canWrite=${f.canWrite()}"
+
+        private fun socketAndDeviceNodes() {
+            sub("ls -l /dev/socket") {
+                report.line("--- ls -l /dev/socket ---")
+                try {
+                    val (out, finished) = runCommand(arrayOf("ls", "-l", "/dev/socket"), 5000)
+                    report.line(out.trimEnd().ifEmpty { "(no output)" })
+                    if (!finished) report.line("(PARTIAL: ls did not finish within 5 s)")
+                } catch (t: Throwable) {
+                    if (t is DumpInterrupted || t is CancellationException) throw t
+                    report.line("ls -l /dev/socket FAILED: ${describe(t)}")
+                }
+            }
+            sub("/dev/socket names") {
+                report.line("--- /dev/socket names (File API) ---")
+                val names = File("/dev/socket").listFiles()
+                if (names == null) report.line("  (not listable)")
+                else for (f in names.sortedBy { it.name }) report.line("  ${f.name} ${nodeFlags(f)}")
+            }
+            sub("/dev goc/tty/bt nodes") {
+                report.line()
+                report.line("--- /dev entries named tty*/goc*/bt* ---")
+                val lsLines = HashMap<String, String>()
+                try {
+                    val (out, _) = runCommand(arrayOf("ls", "-l", "/dev"), 5000)
+                    for (line in out.lineSequence()) {
+                        val name = lsEntryName(line) ?: continue
+                        if (matchesDevName(name)) lsLines[name] = line.trim()
+                    }
+                } catch (t: Throwable) {
+                    if (t is DumpInterrupted || t is CancellationException) throw t
+                    report.line("  ls -l /dev FAILED: ${describe(t)}")
+                }
+                val files = File("/dev").listFiles()?.filter { matchesDevName(it.name) }.orEmpty()
+                val names = (files.map { it.name } + lsLines.keys).toSortedSet()
+                for (n in names) {
+                    val f = File("/dev", n)
+                    report.line("  $n ${nodeFlags(f)}" + (lsLines[n]?.let { " | $it" } ?: ""))
+                }
+                report.line("  (${names.size} entries)")
+            }
+        }
+
+        private fun processes() {
+            val dirs = File("/proc").listFiles { f -> f.name.isNotEmpty() && f.name.all { it.isDigit() } }
+            if (dirs == null) { report.line("/proc not listable"); return }
+            var matched = 0
+            for (d in dirs.sortedBy { it.name.toInt() }) {
+                checkInterrupted()
+                val cmdline = try {
+                    File(d, "cmdline").readText().replace('\u0000', ' ').trim()
+                } catch (_: Throwable) { continue }
+                if (!matchesProcess(cmdline)) continue
+                matched++
+                val uid = try {
+                    File(d, "status").readLines().firstOrNull { it.startsWith("Uid:") } ?: "Uid: (not in status)"
+                } catch (t: Throwable) { "Uid: (status not readable: ${describe(t)})" }
+                report.line("  pid=${d.name} $uid cmdline=[$cmdline]")
+            }
+            report.line("  ($matched of ${dirs.size} processes)")
+        }
+
+        /**
+         * Connect only, never a write: whether a name answers is the finding. The connect runs on a
+         * helper thread because a listener with a full backlog can make it block; closing the socket
+         * from here ends that.
+         */
+        private fun localSocketProbes() {
+            for (name in SOCKET_NAMES) {
+                for (ns in SOCKET_NAMESPACES) {
+                    checkInterrupted()
+                    sub("socket $ns/$name") { report.line("  $ns $name -> ${probeSocket(ns, name)}") }
+                }
+            }
+        }
+
+        private fun probeSocket(namespace: String, name: String): String {
+            val ns = when (namespace) {
+                "RESERVED" -> android.net.LocalSocketAddress.Namespace.RESERVED
+                "ABSTRACT" -> android.net.LocalSocketAddress.Namespace.ABSTRACT
+                else -> android.net.LocalSocketAddress.Namespace.FILESYSTEM
+            }
+            val address = android.net.LocalSocketAddress(socketAddressName(namespace, name), ns)
+            val socket = android.net.LocalSocket()
+            var outcome: String? = null
+            val worker = Thread({
+                outcome = try { socket.connect(address); "CONNECTED" } catch (t: Throwable) { "FAILED ${describe(t)}" }
+            }, "FirmwareBtDump-sock")
+            worker.isDaemon = true
+            worker.start()
+            try {
+                worker.join(SOCKET_CONNECT_TIMEOUT_MS)
+            } catch (e: InterruptedException) {
+                try { socket.close() } catch (_: Throwable) {}
+                throw DumpInterrupted()
+            }
+            val timedOut = worker.isAlive
+            try { socket.close() } catch (_: Throwable) {}
+            if (timedOut) try { worker.join(500) } catch (_: InterruptedException) {}
+            return if (timedOut && outcome == null) "TIMEOUT after ${SOCKET_CONNECT_TIMEOUT_MS} ms (closed)" else (outcome ?: "UNKNOWN")
+        }
+
         // ---------------------------------------------------------------------- copies
 
         private fun walk(dir: File, maxDepth: Int, depth: Int = 1, out: MutableList<File> = ArrayList()): List<File> {
@@ -567,7 +769,7 @@ object FirmwareBtDump {
 
         private fun copyOne(src: File, filesRoot: File) {
             if (!src.isFile) { report.line("SKIP ${src.path}: not a regular file or missing"); return }
-            if (!src.canRead()) { report.line("SKIP ${src.path}: not readable"); return }
+            val canRead = src.canRead()
             val size = src.length()
             budget.check(size)?.let { report.line("SKIP ${src.path}: $it"); return }
             val dest = mirrorDestination(filesRoot, src.path)
@@ -579,29 +781,88 @@ object FirmwareBtDump {
             }
             val free = try { dumpDir.usableSpace } catch (_: Throwable) { Long.MAX_VALUE }
             if (free in 0 until size + 4L * 1024 * 1024) { report.line("SKIP ${src.path}: not enough free space on the drive"); return }
+            val cap = minOf(budget.perFileCap, budget.totalCap - budget.used)
+            val failures = ArrayList<String>()
+            var method: String? = null
             var copied = 0L
-            var ok = false
-            try {
-                FileInputStream(src).use { input ->
-                    FileOutputStream(dest).use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            checkInterrupted()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            copied += n
-                            if (copied > budget.perFileCap) throw java.io.IOException("grew beyond the per-file cap while copying")
-                            output.write(buf, 0, n)
-                        }
-                        output.flush()
-                    }
+
+            if (canRead) {
+                try {
+                    copied = copyStream(FileInputStream(src), dest, cap) { checkInterrupted() }
+                    val mismatch = verifyCopy(size, copied)
+                    if (mismatch == null) method = "direct" else failures += "direct: $mismatch"
+                } catch (e: DumpInterrupted) {
+                    dest.delete(); throw e
+                } catch (t: Throwable) {
+                    failures += "direct: ${describe(t)}"
                 }
-                ok = true
-            } finally {
-                if (!ok) dest.delete()
+                if (method == null) dest.delete()
+            } else {
+                failures += "direct: not readable"
+            }
+
+            if (method == null) {
+                try {
+                    copied = copyViaCat(src, dest, size, cap)
+                    method = "cat"
+                } catch (e: DumpInterrupted) {
+                    dest.delete(); throw e
+                } catch (t: Throwable) {
+                    dest.delete()
+                    failures += "cat: ${describe(t)}"
+                }
+            }
+
+            if (method == null) {
+                report.line("SKIP ${src.path}: ${failures.joinToString("; ")} (canRead=$canRead length=$size)")
+                return
             }
             budget.commit(copied)
-            report.line("COPY ${src.path} -> files${src.path} ($copied bytes)")
+            report.line("COPY ${src.path} -> files${src.path} ($copied bytes, via $method)" +
+                if (failures.isEmpty()) "" else " after ${failures.joinToString("; ")}")
+        }
+
+        /**
+         * Reads [src] through `cat`, for a file this process may not open itself. 20 s limit; the
+         * size cap still holds. [expected] <= 0 means the length was not known: any non-empty output
+         * with a clean exit then counts.
+         */
+        private fun copyViaCat(src: File, dest: File, expected: Long, cap: Long): Long {
+            val process = Runtime.getRuntime().exec(arrayOf("cat", src.path))
+            var copied = 0L
+            var exit = -1
+            var failure: Throwable? = null
+            val err = StringBuffer()
+            val errReader = Thread({
+                try { process.errorStream.bufferedReader().use { err.append(it.readText().take(200)) } } catch (_: Exception) {}
+            }, "FirmwareBtDump-cat-err")
+            errReader.isDaemon = true
+            errReader.start()
+            val worker = Thread({
+                try {
+                    copied = copyStream(process.inputStream, dest, cap)
+                    exit = process.waitFor()
+                } catch (t: Throwable) { failure = t }
+            }, "FirmwareBtDump-cat")
+            worker.isDaemon = true
+            worker.start()
+            try {
+                worker.join(CAT_TIMEOUT_MS)
+                if (worker.isAlive) {
+                    process.destroy()
+                    worker.join(1000)
+                    throw java.io.IOException("cat did not finish within ${CAT_TIMEOUT_MS / 1000} s")
+                }
+            } catch (e: InterruptedException) {
+                throw DumpInterrupted()
+            } finally {
+                process.destroy()
+            }
+            failure?.let { throw it }
+            if (exit != 0) throw java.io.IOException("cat exit $exit ${err.toString().trim()}".trim())
+            if (expected > 0) verifyCopy(expected, copied)?.let { throw java.io.IOException(it) }
+            else if (copied == 0L) throw java.io.IOException("cat produced no data")
+            return copied
         }
     }
 }

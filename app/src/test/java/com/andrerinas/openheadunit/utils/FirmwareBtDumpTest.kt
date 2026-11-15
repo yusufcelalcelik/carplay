@@ -115,4 +115,57 @@ class FirmwareBtDumpTest {
     @Test fun `class dump is stable across runs`() {
         assertEquals(FirmwareBtDump.formatClassDump(Sample::class.java), FirmwareBtDump.formatClassDump(Sample::class.java))
     }
+
+    @Test fun `done marker text carries the version and parses back`() {
+        val text = FirmwareBtDump.doneMarkerText(99L)
+        assertEquals(FirmwareBtDump.FORMAT_VERSION, FirmwareBtDump.parseDoneVersion(text))
+        assertNull(FirmwareBtDump.parseDoneVersion(""))
+        assertNull(FirmwareBtDump.parseDoneVersion("done 1700000000000\n"))
+        assertNull(FirmwareBtDump.parseDoneVersion("0\n"))
+        assertEquals(7, FirmwareBtDump.parseDoneVersion(" 7 \ndone 1\n"))
+    }
+
+    @Test fun `copy verification needs the exact byte count`() {
+        assertNull(FirmwareBtDump.verifyCopy(10, 10))
+        assertNull(FirmwareBtDump.verifyCopy(0, 0))
+        assertEquals("copied 0 of 4096 bytes", FirmwareBtDump.verifyCopy(4096, 0))
+    }
+
+    @Test fun `copyStream returns the bytes written and honours the cap`() {
+        val dest = tmp.newFile("out.bin")
+        val data = ByteArray(200_000) { it.toByte() }
+        assertEquals(200_000L, FirmwareBtDump.copyStream(data.inputStream(), dest, 1_000_000L))
+        assertEquals(200_000L, dest.length())
+        assertThrows(java.io.IOException::class.java) {
+            FirmwareBtDump.copyStream(data.inputStream(), dest, 1000L)
+        }
+        val empty = tmp.newFile("empty.bin")
+        assertEquals(0L, FirmwareBtDump.copyStream(ByteArray(0).inputStream(), empty, 10L))
+    }
+
+    @Test fun `process filter matches the vendor tokens case-insensitively and skips empty command lines`() {
+        assertTrue(FirmwareBtDump.matchesProcess("/system/bin/gocsdk"))
+        assertTrue(FirmwareBtDump.matchesProcess("com.android.Bluetooth"))
+        assertTrue(FirmwareBtDump.matchesProcess("android.microntek.mtcser"))
+        assertTrue(FirmwareBtDump.matchesProcess("/system/bin/sdsdk --daemon"))
+        assertFalse(FirmwareBtDump.matchesProcess("/system/bin/surfaceflinger"))
+        assertFalse(FirmwareBtDump.matchesProcess(""))
+        assertFalse(FirmwareBtDump.matchesProcess("   "))
+    }
+
+    @Test fun `socket probe addresses and lists`() {
+        assertEquals(listOf("goc_spp", "goc_rfcom", "goc_serial", "bt_spp"), FirmwareBtDump.SOCKET_NAMES)
+        assertEquals(listOf("RESERVED", "ABSTRACT", "FILESYSTEM"), FirmwareBtDump.SOCKET_NAMESPACES)
+        assertEquals("/dev/socket/goc_spp", FirmwareBtDump.socketAddressName("FILESYSTEM", "goc_spp"))
+        assertEquals("goc_spp", FirmwareBtDump.socketAddressName("RESERVED", "goc_spp"))
+        assertEquals("bt_spp", FirmwareBtDump.socketAddressName("ABSTRACT", "bt_spp"))
+    }
+
+    @Test fun `ls line names`() {
+        assertEquals("ttyS1", FirmwareBtDump.lsEntryName("crw-rw---- system   system    252,   1 2020-01-01 00:00 ttyS1"))
+        assertEquals("goc_spp", FirmwareBtDump.lsEntryName("srw-rw---- bluetooth bluetooth          2020-01-01 00:00 goc_spp"))
+        assertEquals("btnode", FirmwareBtDump.lsEntryName("lrwxrwxrwx root root 2020-01-01 00:00 btnode -> /dev/x"))
+        assertNull(FirmwareBtDump.lsEntryName("total 12"))
+        assertNull(FirmwareBtDump.lsEntryName(""))
+    }
 }

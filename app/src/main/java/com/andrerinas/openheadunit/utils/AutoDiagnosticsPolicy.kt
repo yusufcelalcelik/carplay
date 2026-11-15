@@ -9,19 +9,19 @@ object AutoDiagnosticsPolicy {
      *
      * Never without a drive and never while one is running. A forced dump (the settings button)
      * runs even when a DONE marker exists or an automatic attempt was already made. An automatic
-     * one needs no DONE marker and no earlier attempt in this process, so a failing dump cannot
-     * loop: the retry is the next app start.
+     * one needs no up-to-date DONE marker ([doneMarkerCurrent], see [isCurrent]) and no earlier
+     * attempt in this process, so a failing dump cannot loop: the retry is the next app start.
      */
     fun shouldDump(
         drivePresent: Boolean,
-        doneMarkerExists: Boolean,
+        doneMarkerCurrent: Boolean,
         attemptedThisProcess: Boolean,
         running: Boolean,
         forced: Boolean
     ): Boolean {
         if (!drivePresent || running) return false
         if (forced) return true
-        return !doneMarkerExists && !attemptedThisProcess
+        return !doneMarkerCurrent && !attemptedThisProcess
     }
 
     enum class LogAction { NONE, START, STOP }
@@ -43,6 +43,18 @@ object AutoDiagnosticsPolicy {
         !drivePresent && previouslyPresent && startedAutomatically && !manualSwitchOn -> LogAction.STOP
         else -> LogAction.NONE
     }
+
+    /**
+     * Whether the newest marker on the drive is as new as this app's dump format. [markerVersion] is
+     * null when there is no marker, 0 for an unversioned (older) one, otherwise the number in it.
+     */
+    fun isCurrent(markerVersion: Int?): Boolean =
+        markerVersion != null && markerVersion >= FirmwareBtDump.FORMAT_VERSION
+
+    /** The format version in the DONE marker of [dumpDir]: 0 when it is empty or has no number. */
+    fun doneVersion(dumpDir: File): Int = try {
+        FirmwareBtDump.parseDoneVersion(File(dumpDir, FirmwareBtDump.DONE_NAME).readText()) ?: 0
+    } catch (_: Exception) { 0 }
 
     /** The newest `btdump_*` folder under [logsDir] that holds a DONE marker, or null. */
     fun latestDoneDump(logsDir: File): File? {

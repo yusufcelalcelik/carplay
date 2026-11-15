@@ -171,7 +171,7 @@ object AutoDiagnostics {
         val shouldDump = synchronized(lock) {
             AutoDiagnosticsPolicy.shouldDump(
                 drivePresent = true,
-                doneMarkerExists = done != null,
+                doneMarkerCurrent = AutoDiagnosticsPolicy.isCurrent(done?.let { AutoDiagnosticsPolicy.doneVersion(it) }),
                 attemptedThisProcess = rootPath in attemptedRoots,
                 running = dumpThread != null,
                 forced = forced

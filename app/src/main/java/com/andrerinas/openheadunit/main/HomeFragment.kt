@@ -38,6 +38,8 @@ import androidx.navigation.fragment.findNavController
 import android.os.Build
 import android.bluetooth.BluetoothDevice
 import android.os.CountDownTimer
+import com.andrerinas.openheadunit.connection.usb.UsbCableState
+import com.andrerinas.openheadunit.fiorino.WirelessChooserPolicy
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.DriverCandidatePolicy
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.PokeTargetPolicy
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.ExternalBtTransportPolicy
@@ -285,6 +287,7 @@ class HomeFragment : Fragment() {
                     val active = commManager.isConnected
                     if (lastSessionActive != null && lastSessionActive != active) showFirstPage(animate = false)
                     lastSessionActive = active
+                    if (commManager.isUsbSession) dismissWirelessChoosersForUsb()
                     renderHome()
                 }
             }
@@ -1777,7 +1780,7 @@ class HomeFragment : Fragment() {
         usbTile.setOnClickListener { onUsbClicked() }
         wifiTile.setOnClickListener { onWifiClicked() }
         wifiTile.setOnLongClickListener {
-            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(requireActivity()) { openNetworkList() }
+            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(requireActivity(), explicit = true) { openNetworkList() }
             true
         }
         settingsTile.setOnClickListener {
@@ -2121,7 +2124,9 @@ class HomeFragment : Fragment() {
         val appSettings = App.provide(requireContext()).settings
         if (requestDriverSelection) {
             requestDriverSelection = false
-            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(requireActivity())
+            val explicitRequest = driverSelectionExplicit
+            driverSelectionExplicit = false
+            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(requireActivity(), explicit = explicitRequest)
         } else if (appSettings.wifiConnectionMode == WifiLauncherMode.NATIVE && !commManager.isConnected) {
             if (!hasCheckedNativeDriverSelection && !com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.carPlaySelected(requireContext())) checkNativeDriverSelectionOnStartup()
         }
@@ -2542,6 +2547,11 @@ class HomeFragment : Fragment() {
     /** @return whether this put something on screen, or started connecting, so nothing else should. */
     private fun checkNativeDriverSelectionOnStartup(): Boolean {
         if (!isAdded) return false
+        UsbCableState.reason(requireContext())?.let {
+            // Not marked as checked: once the cable is gone the next resume may still ask.
+            AppLog.i("HomeFragment: driver selection skipped, cable is active ($it)")
+            return false
+        }
         hasCheckedNativeDriverSelection = true
         if (ExternalBtTransportPolicy.usesExternalModule(NativeAaHandshakeManager.transportRoute(requireContext()))) {
             return false
@@ -2604,8 +2614,13 @@ class HomeFragment : Fragment() {
         return false
     }
 
-    private fun showNativeAaDeviceSelector(autoCountdown: Boolean = false) {
+    private fun showNativeAaDeviceSelector(autoCountdown: Boolean = false, explicit: Boolean = false) {
         if (!isAdded) return
+        val usbReason = if (explicit) null else UsbCableState.reason(requireContext())
+        if (usbReason != null) {
+            AppLog.i("HomeFragment: no wireless driver selector, cable is active ($usbReason)")
+            return
+        }
         if (ExternalBtTransportPolicy.usesExternalModule(NativeAaHandshakeManager.transportRoute(requireContext()))) {
             AppLog.i("HomeFragment: Android Bluetooth driver selection does not apply to the external-module route")
             return
@@ -2635,6 +2650,18 @@ class HomeFragment : Fragment() {
         val presenceReadable = cands.presenceReadable
 
         val likelyPhones = cands.offered
+        val rememberedMac = WirelessChooserPolicy.rememberedAmong(likelyPhones.map { it.address }, preferredMac, lastUsedMac)
+        when (WirelessChooserPolicy.decide(likelyPhones.size, rememberedMac != null, usbActive = false, explicitRequest = explicit)) {
+            WirelessChooserPolicy.Decision.AUTO_SINGLE, WirelessChooserPolicy.Decision.AUTO_REMEMBERED -> {
+                val phone = if (likelyPhones.size == 1) likelyPhones[0]
+                    else likelyPhones.first { it.address.equals(rememberedMac, ignoreCase = true) }
+                val reason = if (likelyPhones.size == 1) "the only candidate" else "the remembered phone of ${likelyPhones.size}"
+                AppLog.i("HomeFragment: driver selector skipped, connecting to ${phone.name ?: phone.address} (${phone.address}), $reason")
+                connectToNativeDevice(phone.address, phone.name ?: phone.address, connectedMacs, explicit = false)
+                return
+            }
+            else -> Unit
+        }
         var showAllDevices = likelyPhones.isEmpty()
         val initialCandidates = if (showAllDevices) bondedDevices else likelyPhones
 
@@ -2797,6 +2824,7 @@ class HomeFragment : Fragment() {
             driverCountdownTimer?.cancel()
             driverCountdownTimer = null
             activeDialog = null
+            if (driverSelectorDialog === dialog) driverSelectorDialog = null
             val ctx = context
             if (!selectionResolved && ctx != null) {
                 // onPause dismisses the dialog, which reaches here and never onCancel. Without
@@ -2879,7 +2907,21 @@ class HomeFragment : Fragment() {
         }
 
         activeDialog = dialog
+        driverSelectorDialog = dialog
         dialog.show()
+    }
+
+    private var driverSelectorDialog: androidx.appcompat.app.AlertDialog? = null
+
+    /** A cable took over: close any wireless chooser that is still up. */
+    private fun dismissWirelessChoosersForUsb() {
+        val selector = driverSelectorDialog
+        if (selector?.isShowing == true) {
+            AppLog.i("HomeFragment: USB took over, dismissing the wireless driver selector")
+            selector.dismiss()
+        }
+        driverSelectorDialog = null
+        com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.dismissForUsb()
     }
 
     /**
@@ -3091,6 +3133,8 @@ class HomeFragment : Fragment() {
         private var hasCheckedNativeDriverSelection = false
         var forceSelfModeLaunch = false
         var requestDriverSelection = false
+        /** The pending [requestDriverSelection] was asked for (automation switch command), not a launcher open. */
+        var driverSelectionExplicit = false
         private const val MINUTE_MS = 60_000L
         private const val CLOCK_SLACK_MS = 250L
         private const val SPEED_INTERVAL_MS = 1_000L

@@ -115,7 +115,7 @@ class BluetoothSetupActivity : VehiclePreferencesActivity() {
             SettingItem.CategoryHeader("native", R.string.fiorino_native_setup),
             SettingItem.SettingEntry("projectionPhone", R.string.fiorino_select_phone,
                 "Android Auto veya CarPlay • hangi telefona bağlanmak istiyorsun?") {
-                ProjectionPhonePicker.show(this)
+                ProjectionPhonePicker.show(this, explicit = true)
             },
             SettingItem.InfoBanner("status", R.string.fiorino_native_info,
                 connectionMessage ?: "Kayıtlı telefon ${settings.nativePreferredDeviceMac.ifBlank { "henüz seçilmedi" }}"),

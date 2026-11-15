@@ -14,6 +14,8 @@ import com.andrerinas.openheadunit.aap.AapService
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.DriverCandidatePolicy
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.ExternalBtTransportPolicy
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.NativeAaHandshakeManager
+import com.andrerinas.openheadunit.connection.usb.UsbCableState
+import com.andrerinas.openheadunit.utils.AppLog
 import com.andrerinas.openheadunit.utils.ToastUtils
 import com.andrerinas.openheadunit.utils.BluetoothHelper
 import com.andrerinas.openheadunit.utils.bluetooth.BluetoothPeerDiscovery
@@ -45,8 +47,38 @@ object ProjectionPhonePicker {
     }
     private var switching = false
 
-    fun show(activity: FragmentActivity, legacy: (() -> Unit)? = null) {
+    private val shownDialogs = mutableListOf<androidx.appcompat.app.AlertDialog>()
+    private var shownExplicit = false
+
+    private fun track(dialog: androidx.appcompat.app.AlertDialog) {
+        shownDialogs.removeAll { !it.isShowing }
+        shownDialogs += dialog
+    }
+
+    /**
+     * Closes a chooser that opened by itself when a cable takes over. One the user opened on
+     * purpose from settings is left alone: they are in the middle of changing the choice.
+     */
+    fun dismissForUsb() {
+        if (shownExplicit) return
+        val open = shownDialogs.filter { it.isShowing }
+        shownDialogs.clear()
+        if (open.isEmpty()) return
+        AppLog.i("ProjectionPhonePicker: USB took over, dismissing the open phone chooser")
+        open.forEach { runCatching { it.dismiss() } }
+    }
+
+    /**
+     * @param explicit the user asked for the list (settings entry, long press, automation switch
+     *   command): it shows even with one phone and on a cable. Otherwise [WirelessChooserPolicy] decides.
+     */
+    fun show(activity: FragmentActivity, explicit: Boolean = false, legacy: (() -> Unit)? = null) {
         if (switching) return
+        val usbReason = if (explicit) null else UsbCableState.reason(activity)
+        if (usbReason != null) {
+            AppLog.i("ProjectionPhonePicker: no wireless phone chooser, cable is active ($usbReason)")
+            return
+        }
         if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(activity,
                 Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 71)
@@ -60,6 +92,21 @@ object ProjectionPhonePicker {
             val result = BluetoothHelper.classifyDevice(device, DriverCandidatePolicy.Pin.NONE)
             result.verdict != DriverCandidatePolicy.Verdict.NOT_A_PHONE || result.reason == DriverCandidatePolicy.Reason.IOS_CARPLAY
         }
+        val settings = App.provide(activity).settings
+        val remembered = WirelessChooserPolicy.rememberedAmong(
+            peers.map { it.address }, settings.nativePreferredDeviceMac, settings.lastConnectedNativeMac)
+        val decision = WirelessChooserPolicy.decide(peers.size, remembered != null, usbActive = false, explicitRequest = explicit)
+        if (decision == WirelessChooserPolicy.Decision.AUTO_SINGLE || decision == WirelessChooserPolicy.Decision.AUTO_REMEMBERED) {
+            val peer = if (decision == WirelessChooserPolicy.Decision.AUTO_SINGLE) peers[0]
+                else peers.first { it.address.equals(remembered, ignoreCase = true) }
+            val ios = DriverCandidatePolicy.isCarPlayPhone(devices[peer.address]?.uuids?.map { it.uuid.toString() })
+            val carPlay = ios || prefs(activity).getString("protocol.${peer.address}", null) == "CARPLAY"
+            AppLog.i("ProjectionPhonePicker: phone chooser skipped, $decision: ${peer.name ?: "phone"} (${peer.address}) of ${peers.size} candidate(s), " +
+                "protocol=${if (carPlay) "CarPlay" else "Android Auto"}")
+            connect(activity, peer.address, carPlay)
+            return
+        }
+        shownExplicit = explicit
         val builder = MaterialAlertDialogBuilder(activity).setTitle("Hangi telefona bağlanmak istiyorsun?")
         if (peers.isEmpty()) builder.setMessage("Kayıtlı telefon yok. İlk eşleştirme için telefon türünü seç.")
         else builder.setItems(peers.map { peer ->
@@ -89,7 +136,7 @@ object ProjectionPhonePicker {
                 }.show()
         }.setNegativeButton("Vazgeç", null)
         builder.setNeutralButton("Cihazları yönet") { _, _ -> manageSavedDevices(activity, legacy) }
-        builder.show()
+        track(builder.show())
     }
 
     fun manageSavedDevices(activity: FragmentActivity, legacy: (() -> Unit)? = null) {

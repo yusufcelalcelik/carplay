@@ -13,7 +13,7 @@ class AutoDiagnosticsPolicyTest {
     private fun dump(
         drive: Boolean = true, done: Boolean = false, attempted: Boolean = false,
         running: Boolean = false, forced: Boolean = false
-    ) = AutoDiagnosticsPolicy.shouldDump(drive, done, attempted, running, forced)
+    ) = AutoDiagnosticsPolicy.shouldDump(drive, done, attempted, running, forced) // done = a CURRENT marker
 
     @Test fun `dumps once when a drive is present without a done marker`() {
         assertTrue(dump())
@@ -66,5 +66,50 @@ class AutoDiagnosticsPolicyTest {
         File(logs, "btdump_20260103_000000").also { it.mkdirs(); File(it, "DONE").createNewFile() }
         File(logs, "btdump_20260104_000000").mkdirs() // newer but unfinished
         assertEquals("btdump_20260103_000000", AutoDiagnosticsPolicy.latestDoneDump(logs)?.name)
+    }
+
+    private fun marker(logs: File, name: String, text: String?) {
+        File(logs, name).also { it.mkdirs() }
+        if (text != null) File(File(logs, name), "DONE").writeText(text)
+    }
+
+    @Test fun `a marker is current only at this format version or newer`() {
+        val v = FirmwareBtDump.FORMAT_VERSION
+        assertEquals(2, v)
+        assertFalse(AutoDiagnosticsPolicy.isCurrent(null))
+        assertFalse(AutoDiagnosticsPolicy.isCurrent(0))
+        assertFalse(AutoDiagnosticsPolicy.isCurrent(v - 1))
+        assertTrue(AutoDiagnosticsPolicy.isCurrent(v))
+        assertTrue(AutoDiagnosticsPolicy.isCurrent(v + 1))
+    }
+
+    @Test fun `an empty or legacy done marker reads as version 0`() {
+        val logs = tmp.newFolder("FiorinoLogs")
+        marker(logs, "btdump_a", "")
+        marker(logs, "btdump_b", "done 1700000000000\n")
+        assertEquals(0, AutoDiagnosticsPolicy.doneVersion(File(logs, "btdump_a")))
+        assertEquals(0, AutoDiagnosticsPolicy.doneVersion(File(logs, "btdump_b")))
+        assertEquals(0, AutoDiagnosticsPolicy.doneVersion(File(logs, "missing")))
+    }
+
+    @Test fun `a written marker reads back its version`() {
+        val logs = tmp.newFolder("FiorinoLogs")
+        marker(logs, "btdump_a", FirmwareBtDump.doneMarkerText(123L))
+        assertEquals(FirmwareBtDump.FORMAT_VERSION, AutoDiagnosticsPolicy.doneVersion(File(logs, "btdump_a")))
+    }
+
+    @Test fun `unversioned newest marker makes the automatic dump run again, a current one does not`() {
+        val logs = tmp.newFolder("FiorinoLogs")
+        marker(logs, "btdump_20260101_000000", "")
+        fun current() = AutoDiagnosticsPolicy.isCurrent(
+            AutoDiagnosticsPolicy.latestDoneDump(logs)?.let { AutoDiagnosticsPolicy.doneVersion(it) })
+        assertFalse(current())
+        assertTrue(dump(done = current()))
+        marker(logs, "btdump_20260102_000000", FirmwareBtDump.doneMarkerText(1L))
+        assertTrue(current())
+        assertFalse(dump(done = current()))
+        // The newest marker decides: an older current one does not cover a newer unversioned one.
+        marker(logs, "btdump_20260103_000000", "")
+        assertFalse(current())
     }
 }

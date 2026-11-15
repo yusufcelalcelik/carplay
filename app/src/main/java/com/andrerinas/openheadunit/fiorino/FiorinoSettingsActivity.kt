@@ -85,7 +85,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         }
         items.add(SettingItem.SettingEntry("projectionPhone", R.string.fiorino_select_phone,
             "Android Auto veya CarPlay • hangi telefona bağlanmak istiyorsun?") {
-            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(this)
+            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(this, explicit = true)
         })
         items.add(SettingItem.CategoryHeader("diagnostics", R.string.fiorino_diagnostics))
         val diagnostics = AutoDiagnostics.state

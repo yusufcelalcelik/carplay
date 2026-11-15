@@ -1251,6 +1251,7 @@ class MainActivity : BaseActivity() {
         if (intent.getBooleanExtra(EXTRA_SHOW_DRIVER_SELECTOR, false)) {
             AppLog.i("MainActivity: EXTRA_SHOW_DRIVER_SELECTOR received")
             HomeFragment.requestDriverSelection = true
+            HomeFragment.driverSelectionExplicit = true
             intent.removeExtra(EXTRA_SHOW_DRIVER_SELECTOR)
         }
 
