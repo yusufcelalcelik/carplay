@@ -12,6 +12,7 @@ import android.os.Build
 import android.widget.*
 import com.andrerinas.openheadunit.App
 import com.andrerinas.openheadunit.main.settings.SettingItem
+import com.andrerinas.openheadunit.utils.AutoDiagnostics
 import com.andrerinas.openheadunit.utils.ToastUtils
 
 /** Small vehicle-specific setup surface. Projection and transports remain in the upstream engine. */
@@ -21,10 +22,28 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     @Volatile private var testing = false
     @Volatile private var testRecord: AudioRecord? = null
     private val testGeneration = java.util.concurrent.atomic.AtomicInteger()
+    /** Memory only: the screen opens with the advanced settings collapsed every time. */
+    private var advancedExpanded = false
+    private val diagnosticsListener = AutoDiagnostics.Listener {
+        if (!isFinishing && !isDestroyed) updatePreferences()
+    }
+
+    private fun diagnosticStatus(state: AutoDiagnostics.State): String = when (state) {
+        is AutoDiagnostics.State.Writing -> getString(R.string.fiorino_diag_status_writing, state.progress)
+        is AutoDiagnostics.State.Done -> getString(R.string.fiorino_diag_status_done, state.folderPath)
+        is AutoDiagnostics.State.Failed -> state.message
+        is AutoDiagnostics.State.Idle -> getString(
+            if (AutoDiagnostics.drivePresent) R.string.fiorino_diag_status_ready else R.string.fiorino_diag_status_no_drive)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updatePreferences()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AutoDiagnostics.addListener(diagnosticsListener)
     }
 
     override fun onResume() {
@@ -43,19 +62,9 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
 
     private fun updatePreferences() {
         val items = mutableListOf<SettingItem>()
-        items.add(SettingItem.CategoryHeader("connection", R.string.fiorino_connection))
-        items.add(SettingItem.SettingEntry("nativeReceiver", R.string.fiorino_native_setup,
-            "Native kablosuz Android Auto, açılışta bağlantı ve yeniden bağlanma") {
-            startActivity(Intent(this, BluetoothSetupActivity::class.java))
-        })
-        items.add(SettingItem.SettingEntry("wirelessProfile", R.string.fiorino_wireless_profile,
-            when (settings.wifiDirectBand) { 2 -> "2,4 GHz araç — 480p / 30 FPS"; 1 -> "5 GHz — destekleyen cihazlar"; else -> "Otomatik — 5 GHz, 2,4 GHz yedek" }) {
-            MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_wireless_profile)
-                .setItems(arrayOf("Otomatik — destek varsa 5 GHz", "5 GHz — destekleyen cihazlar", "2,4 GHz araç — 480p / 30 FPS")) { _, index ->
-                    settings.configureFiorinoWireless(index)
-                    updatePreferences()
-                }.show()
-        })
+        val advanced = mutableListOf<SettingItem>()
+        // First screenful: the wireless method, the phone, and the diagnostics button. Nothing else.
+        items.add(SettingItem.CategoryHeader("connection", R.string.fiorino_connection_category))
         val wirelessMethod = WirelessMethodPolicy.current(settings.wifiConnectionMode)
         items.add(SettingItem.SettingEntry("wirelessMethod", R.string.fiorino_wireless_method,
             getString(when (wirelessMethod) {
@@ -74,16 +83,44 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         if (wirelessMethod == WirelessMethodPolicy.Method.HEADUNIT_SERVER) {
             items.add(SettingItem.InfoBanner("headunitServerInfo", R.string.fiorino_headunit_server_steps))
         }
-        items.add(SettingItem.InfoBanner("applyInfo", R.string.fiorino_apply_info))
+        items.add(SettingItem.SettingEntry("projectionPhone", R.string.fiorino_select_phone,
+            "Android Auto veya CarPlay • hangi telefona bağlanmak istiyorsun?") {
+            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(this)
+        })
         items.add(SettingItem.CategoryHeader("diagnostics", R.string.fiorino_diagnostics))
-        items.add(SettingItem.ToggleSettingEntry("logViewer", R.string.fiorino_log_viewer, R.string.fiorino_log_viewer_help,
+        val diagnostics = AutoDiagnostics.state
+        items.add(SettingItem.SettingEntry("diagWrite", R.string.fiorino_diag_write, diagnosticStatus(diagnostics),
+            isEnabled = diagnostics !is AutoDiagnostics.State.Writing) { AutoDiagnostics.forceDump() })
+        items.add(SettingItem.InfoBanner("diagInfo", R.string.fiorino_diag_info))
+        items.add(SettingItem.SettingEntry("advanced", R.string.fiorino_advanced,
+            if (advancedExpanded) "Açık — kapatmak için dokun" else "Kapalı — açmak için dokun") {
+            advancedExpanded = !advancedExpanded
+            updatePreferences()
+        })
+        // Everything that used to be on this screen, unchanged, behind the one entry above.
+        advanced.add(SettingItem.CategoryHeader("advConnection", R.string.fiorino_connection))
+        advanced.add(SettingItem.SettingEntry("nativeReceiver", R.string.fiorino_native_setup,
+            "Native kablosuz Android Auto, açılışta bağlantı ve yeniden bağlanma") {
+            startActivity(Intent(this, BluetoothSetupActivity::class.java))
+        })
+        advanced.add(SettingItem.SettingEntry("wirelessProfile", R.string.fiorino_wireless_profile,
+            when (settings.wifiDirectBand) { 2 -> "2,4 GHz araç — 480p / 30 FPS"; 1 -> "5 GHz — destekleyen cihazlar"; else -> "Otomatik — 5 GHz, 2,4 GHz yedek" }) {
+            MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_wireless_profile)
+                .setItems(arrayOf("Otomatik — destek varsa 5 GHz", "5 GHz — destekleyen cihazlar", "2,4 GHz araç — 480p / 30 FPS")) { _, index ->
+                    settings.configureFiorinoWireless(index)
+                    updatePreferences()
+                }.show()
+        })
+        advanced.add(SettingItem.InfoBanner("applyInfo", R.string.fiorino_apply_info))
+        advanced.add(SettingItem.CategoryHeader("advDiagnostics", R.string.fiorino_diagnostics))
+        advanced.add(SettingItem.ToggleSettingEntry("logViewer", R.string.fiorino_log_viewer, R.string.fiorino_log_viewer_help,
             com.andrerinas.openheadunit.utils.LogViewerServer.running) { on ->
             val ok = if (on) com.andrerinas.openheadunit.utils.LogViewerServer.start()
                 else { com.andrerinas.openheadunit.utils.LogViewerServer.stop(); true }
             if (!ok) ToastUtils.showToast(this, "Log görüntüleyici açılamadı. Port kullanımda olabilir.", Toast.LENGTH_LONG, force = true)
             updatePreferences()
         })
-        items.add(SettingItem.ToggleSettingEntry("usbLog", R.string.fiorino_usb_log, R.string.fiorino_usb_log_help,
+        advanced.add(SettingItem.ToggleSettingEntry("usbLog", R.string.fiorino_usb_log, R.string.fiorino_usb_log_help,
             settings.fiorinoUsbLog) { on ->
             settings.fiorinoUsbLog = on
             if (on) com.andrerinas.openheadunit.utils.UsbLogWriter.start(this)
@@ -91,23 +128,23 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             updatePreferences()
         })
         if (settings.fiorinoUsbLog) {
-            items.add(SettingItem.InfoBanner("usbLogInfo", R.string.fiorino_usb_log,
+            advanced.add(SettingItem.InfoBanner("usbLogInfo", R.string.fiorino_usb_log,
                 com.andrerinas.openheadunit.utils.UsbLogWriter.status))
         }
         if (com.andrerinas.openheadunit.utils.LogViewerServer.running) {
             val viewer = com.andrerinas.openheadunit.utils.LogViewerServer
             val urls = viewer.addresses().ifEmpty { listOf("Ağ bağlantısı bulunamadı") }
-            items.add(SettingItem.InfoBanner("logViewerInfo", R.string.fiorino_log_viewer,
+            advanced.add(SettingItem.InfoBanner("logViewerInfo", R.string.fiorino_log_viewer,
                 "${urls.joinToString("\n")}\nPIN: ${viewer.pin}"))
         }
-        items.add(SettingItem.CategoryHeader("sound", R.string.fiorino_sound))
-        items.add(SettingItem.ToggleSettingEntry("speechDucking", R.string.fiorino_ducking, null,
+        advanced.add(SettingItem.CategoryHeader("sound", R.string.fiorino_sound))
+        advanced.add(SettingItem.ToggleSettingEntry("speechDucking", R.string.fiorino_ducking, null,
             settings.automaticSpeechDucking) { settings.automaticSpeechDucking = it })
-        items.add(SettingItem.SliderSettingEntry("speechLevel", R.string.fiorino_speech_level,
+        advanced.add(SettingItem.SliderSettingEntry("speechLevel", R.string.fiorino_speech_level,
             "${settings.speechMediaPercent}%", settings.speechMediaPercent.toFloat(), 0f, 100f, 1f) {
             settings.speechMediaPercent = it.toInt()
         })
-        items.add(SettingItem.ToggleSettingEntry("speedVolume", R.string.fiorino_speed_volume,
+        advanced.add(SettingItem.ToggleSettingEntry("speedVolume", R.string.fiorino_speed_volume,
             R.string.fiorino_speed_description, settings.speedVolumeEnabled) {
             settings.speedVolumeEnabled = it
             if (it && Build.VERSION.SDK_INT >= 23 &&
@@ -124,14 +161,14 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         }
         val speedStatus = VehicleSpeed.current()?.let { getString(R.string.fiorino_speed_kmh, it.toInt()) }
             ?: getString(R.string.fiorino_speed_gps_waiting)
-        items.add(SettingItem.InfoBanner("speedStatus", R.string.fiorino_speed_volume,
+        advanced.add(SettingItem.InfoBanner("speedStatus", R.string.fiorino_speed_volume,
             "${getString(volumeOutput)} · $speedStatus"))
-        items.add(SettingItem.SliderSettingEntry("speedBoost", R.string.fiorino_speed_boost,
+        advanced.add(SettingItem.SliderSettingEntry("speedBoost", R.string.fiorino_speed_boost,
             "${settings.speedVolumeBoost}", settings.speedVolumeBoost.toFloat(), 0f, 6f, 1f) {
             settings.speedVolumeBoost = it.toInt()
         })
         val speedOptions = (30..150 step 15).toList()
-        items.add(SettingItem.SettingEntry("speedFullBoost", R.string.fiorino_speed_full_boost,
+        advanced.add(SettingItem.SettingEntry("speedFullBoost", R.string.fiorino_speed_full_boost,
             getString(R.string.fiorino_speed_kmh, settings.speedVolumeFullBoostKmh)) {
             MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_speed_full_boost)
                 .setSingleChoiceItems(
@@ -144,11 +181,11 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
                 }
                 .setNegativeButton(android.R.string.cancel, null).show()
         })
-        items.add(SettingItem.CategoryHeader("microphone", R.string.microphone_settings))
-        items.add(SettingItem.ToggleSettingEntry("autoMicrophone", R.string.fiorino_auto_microphone, null,
+        advanced.add(SettingItem.CategoryHeader("microphone", R.string.microphone_settings))
+        advanced.add(SettingItem.ToggleSettingEntry("autoMicrophone", R.string.fiorino_auto_microphone, null,
             settings.automaticMicrophone) { settings.automaticMicrophone = it; updatePreferences() })
         val sources = arrayOf("Varsayılan", "Mikrofon", "Ses tanıma", "Sesli iletişim", "Bluetooth SCO")
-        items.add(SettingItem.SettingEntry("micSource", R.string.fiorino_mic_source,
+        advanced.add(SettingItem.SettingEntry("micSource", R.string.fiorino_mic_source,
             if (settings.automaticMicrophone) "Otomatik" else sources.getOrElse(settings.micInputSource) { "Varsayılan" }) {
             MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_mic_source).setItems(sources) { _, index ->
                 settings.micInputSource = index
@@ -156,19 +193,19 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
                 updatePreferences()
             }.show()
         })
-        items.add(SettingItem.SettingEntry("micRate", R.string.fiorino_mic_rate,
+        advanced.add(SettingItem.SettingEntry("micRate", R.string.fiorino_mic_rate,
             "${settings.micSampleRate / 1000} kHz") {
             MaterialAlertDialogBuilder(this).setItems(arrayOf("16 kHz", "48 kHz yedek")) { _, index ->
                 settings.micSampleRate = if (index == 0) 16000 else 48000
                 updatePreferences()
             }.show()
         })
-        items.add(SettingItem.SettingEntry("micTest", R.string.fiorino_mic_test,
+        advanced.add(SettingItem.SettingEntry("micTest", R.string.fiorino_mic_test,
             microphoneTestMessage, isEnabled = !testing) { microphoneTest() })
-        items.add(SettingItem.CategoryHeader("display", R.string.fiorino_display))
-        items.add(SettingItem.ToggleSettingEntry("autoQuality", R.string.fiorino_auto_quality,
+        advanced.add(SettingItem.CategoryHeader("display", R.string.fiorino_display))
+        advanced.add(SettingItem.ToggleSettingEntry("autoQuality", R.string.fiorino_auto_quality,
             R.string.fiorino_quality_description, settings.adaptiveVideoQuality) { settings.adaptiveVideoQuality = it; updatePreferences() })
-        items.add(SettingItem.SettingEntry("videoProfile", R.string.fiorino_video_profile,
+        advanced.add(SettingItem.SettingEntry("videoProfile", R.string.fiorino_video_profile,
             if (settings.adaptiveVideoQuality) "Otomatik" else "${if (settings.resolutionId == 2) "720p" else "480p"} / 30 FPS") {
             MaterialAlertDialogBuilder(this).setItems(arrayOf("Otomatik — 480p başlangıç", "480p / 30 FPS", "720p / 30 FPS")) { _, index ->
                 settings.adaptiveVideoQuality = index == 0
@@ -178,7 +215,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
                 updatePreferences()
             }.show()
         })
-        items.add(SettingItem.SettingEntry("density", R.string.fiorino_density,
+        advanced.add(SettingItem.SettingEntry("density", R.string.fiorino_density,
             if (settings.dpiPixelDensity == 0) "Otomatik" else "${settings.dpiPixelDensity} DPI") {
             MaterialAlertDialogBuilder(this).setItems(arrayOf("Otomatik", "Küçük — 140 DPI", "Orta — 160 DPI", "Büyük — 190 DPI", "Çok büyük — 220 DPI", "Dev — 260 DPI", "Özel")) { _, index ->
                 if (index < 6) {
@@ -188,15 +225,16 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
                 } else customDpi()
             }.show()
         })
-        items.add(SettingItem.ToggleSettingEntry("densityOverride", R.string.fiorino_density_override,
+        advanced.add(SettingItem.ToggleSettingEntry("densityOverride", R.string.fiorino_density_override,
             R.string.fiorino_density_override_hint, settings.dpiFloorOverride) {
             settings.dpiFloorOverride = it
         })
-        items.add(SettingItem.CategoryHeader("device", R.string.fiorino_device))
+        advanced.add(SettingItem.CategoryHeader("device", R.string.fiorino_device))
         val pm = packageManager
-        items.add(SettingItem.InfoBanner("deviceInfo", R.string.fiorino_device,
+        advanced.add(SettingItem.InfoBanner("deviceInfo", R.string.fiorino_device,
             "Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT} • ${Build.MANUFACTURER} ${Build.MODEL}\n" +
                 "${Build.SUPPORTED_ABIS.joinToString()} • USB Host ${pm.hasSystemFeature(PackageManager.FEATURE_USB_HOST)} • Wi-Fi Direct ${pm.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)}"))
+        if (advancedExpanded) items.addAll(advanced)
         showPreferences(items)
     }
 
@@ -278,6 +316,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     }
 
     override fun onStop() {
+        AutoDiagnostics.removeListener(diagnosticsListener)
         testGeneration.incrementAndGet()
         testing = false
         try { testRecord?.stop() } catch (_: Exception) { }

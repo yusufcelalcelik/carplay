@@ -1,0 +1,242 @@
+package com.andrerinas.openheadunit.utils
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.andrerinas.openheadunit.R
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+
+/**
+ * Zero-touch diagnostics for units with no adb. While a removable drive is plugged in this
+ * writes the app log to it ([UsbLogWriter]) and, once, a firmware Bluetooth dump
+ * ([FirmwareBtDump]). The drive is looked for at start and every 5 seconds, and at once when the
+ * system says a volume was mounted.
+ *
+ * All file I/O runs on background threads; listeners are called on the main thread. Holds only
+ * the application context.
+ */
+object AutoDiagnostics {
+    private const val POLL_SECONDS = 5L
+
+    sealed class State {
+        object Idle : State()
+        data class Writing(val progress: String) : State()
+        data class Done(val folderPath: String) : State()
+        data class Failed(val message: String) : State()
+    }
+
+    fun interface Listener {
+        fun onStateChanged(state: State)
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val listeners = CopyOnWriteArrayList<Listener>()
+    private val lock = Any()
+
+    private var app: Context? = null
+    private var executor: ScheduledExecutorService? = null
+    private var mountReceiver: BroadcastReceiver? = null
+
+    // Guarded by [lock].
+    private var current: State = State.Idle
+    private var doneAcknowledged = false
+    private var dumpThread: Thread? = null
+    private var previouslyPresent = false
+    private var currentRoot: String? = null
+    private var logStartedAutomatically = false
+    private val attemptedRoots = HashSet<String>()
+
+    val state: State get() = synchronized(lock) { current }
+
+    /** True once the current Done or Failed has been dismissed on the home screen. */
+    val acknowledged: Boolean get() = synchronized(lock) { doneAcknowledged }
+
+    /** Whether a removable drive was seen at the last check. */
+    val drivePresent: Boolean get() = synchronized(lock) { previouslyPresent }
+
+    /** Starts watching for a drive. Safe to call more than once. */
+    fun start(context: Context) {
+        synchronized(lock) {
+            if (executor != null) return
+            app = context.applicationContext ?: context
+            executor = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "AutoDiagnostics").apply { isDaemon = true }
+            }
+        }
+        val exec = executor ?: return
+        exec.scheduleWithFixedDelay({ safeTick(forced = false) }, 0, POLL_SECONDS, TimeUnit.SECONDS)
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    try { exec.execute { safeTick(forced = false) } } catch (_: Exception) {}
+                }
+            }
+            val filter = IntentFilter(Intent.ACTION_MEDIA_MOUNTED).apply { addDataScheme("file") }
+            ContextCompat.registerReceiver(app!!, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            mountReceiver = receiver
+        } catch (e: Exception) {
+            AppLog.w("AutoDiagnostics: could not register the volume receiver: ${e.message}")
+        }
+    }
+
+    /** Runs the firmware dump now, also when a DONE marker exists. Needs a drive. */
+    fun forceDump() {
+        val exec = executor ?: return
+        try { exec.execute { safeTick(forced = true) } } catch (_: Exception) {}
+    }
+
+    /** The user dismissed the Done or Failed banner. Reset when the drive goes or a dump starts. */
+    fun acknowledge() {
+        synchronized(lock) { doneAcknowledged = true }
+        notifyListeners()
+    }
+
+    /** Delivered on the main thread: first the current state, then every change. */
+    fun addListener(listener: Listener) {
+        listeners.addIfAbsent(listener)
+        val s = state
+        main.post { if (listeners.contains(listener)) listener.onStateChanged(s) }
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    private fun notifyListeners() {
+        val s = state
+        main.post { for (l in listeners) l.onStateChanged(s) }
+    }
+
+    private fun setState(next: State) {
+        synchronized(lock) {
+            if (current == next) return
+            current = next
+            if (next is State.Writing) doneAcknowledged = false
+            if (next is State.Idle) doneAcknowledged = false
+        }
+        notifyListeners()
+    }
+
+    private fun safeTick(forced: Boolean) {
+        try {
+            tick(forced)
+        } catch (t: Throwable) {
+            // Must not escape: an exception would cancel the periodic task for good.
+            AppLog.w("AutoDiagnostics: check failed: ${t.message}")
+        }
+    }
+
+    private fun tick(forced: Boolean) {
+        val context = app ?: return
+        val root = UsbVolumeFinder.findRoot(context)
+        val present = root != null
+        val rootPath = root?.path
+
+        val wasPresent: Boolean
+        val rootChanged: Boolean
+        synchronized(lock) {
+            wasPresent = previouslyPresent
+            rootChanged = present && wasPresent && rootPath != currentRoot
+            previouslyPresent = present
+            currentRoot = rootPath
+        }
+
+        if (!present) {
+            // The drive is gone: an unfinished dump cannot continue, and Done/Failed describe it.
+            // (A "no drive" failure of the manual trigger stays until a drive shows up.)
+            synchronized(lock) { dumpThread?.interrupt() }
+            val s = state
+            if (wasPresent && (s is State.Done || s is State.Failed)) setState(State.Idle)
+        } else if (!wasPresent || rootChanged) {
+            val s = state
+            if (s is State.Done || s is State.Failed) setState(State.Idle)
+        }
+
+        handleLog(context, present, wasPresent && !rootChanged)
+
+        if (root == null) {
+            if (forced) setState(State.Failed(context.getString(R.string.fiorino_diag_no_drive)))
+            return
+        }
+        val logsDir = File(root, FirmwareBtDump.LOG_DIR)
+        val done = AutoDiagnosticsPolicy.latestDoneDump(logsDir)
+        val shouldDump = synchronized(lock) {
+            AutoDiagnosticsPolicy.shouldDump(
+                drivePresent = true,
+                doneMarkerExists = done != null,
+                attemptedThisProcess = rootPath in attemptedRoots,
+                running = dumpThread != null,
+                forced = forced
+            )
+        }
+        if (shouldDump) {
+            startDump(context, root)
+        } else if (done != null && state is State.Idle && synchronized(lock) { dumpThread == null }) {
+            // Written by an earlier run: the user is told it is on the drive.
+            setState(State.Done(done.path))
+        }
+    }
+
+    private fun handleLog(context: Context, present: Boolean, wasPresent: Boolean) {
+        val manual = try { Settings(context).fiorinoUsbLog } catch (_: Exception) { false }
+        val action = synchronized(lock) {
+            AutoDiagnosticsPolicy.logAction(
+                drivePresent = present,
+                previouslyPresent = wasPresent,
+                writerRunning = UsbLogWriter.running,
+                startedAutomatically = logStartedAutomatically,
+                manualSwitchOn = manual
+            )
+        }
+        when (action) {
+            AutoDiagnosticsPolicy.LogAction.START -> {
+                UsbLogWriter.start(context)
+                synchronized(lock) { logStartedAutomatically = true }
+            }
+            AutoDiagnosticsPolicy.LogAction.STOP -> {
+                UsbLogWriter.stop()
+                synchronized(lock) { logStartedAutomatically = false }
+            }
+            AutoDiagnosticsPolicy.LogAction.NONE -> {}
+        }
+    }
+
+    private fun startDump(context: Context, root: File) {
+        val thread = Thread({
+            val result = try {
+                FirmwareBtDump.run(context, root) { progress -> setState(State.Writing(progress)) }
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            synchronized(lock) { dumpThread = null }
+            result.fold(
+                onSuccess = { setState(State.Done(it.path)) },
+                onFailure = {
+                    AppLog.w("AutoDiagnostics: dump failed: ${it.message}")
+                    // A drive pulled mid-dump is the user's doing, not a failure to report.
+                    if (drivePresent) {
+                        setState(State.Failed(context.getString(R.string.fiorino_diag_failed, it.message ?: it.javaClass.simpleName)))
+                    } else {
+                        setState(State.Idle)
+                    }
+                }
+            )
+        }, "FirmwareBtDump")
+        thread.isDaemon = true
+        synchronized(lock) {
+            if (dumpThread != null) return
+            dumpThread = thread
+            attemptedRoots.add(root.path)
+        }
+        setState(State.Writing(context.getString(R.string.fiorino_diag_starting)))
+        thread.start()
+    }
+}

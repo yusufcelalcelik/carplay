@@ -51,6 +51,7 @@ import com.andrerinas.openheadunit.utils.AppPermissions
 import com.andrerinas.openheadunit.utils.CarLauncherManager
 import com.andrerinas.openheadunit.utils.OnboardingLauncherPolicy
 import com.andrerinas.openheadunit.utils.ConnectionIssue
+import com.andrerinas.openheadunit.utils.AutoDiagnostics
 import com.andrerinas.openheadunit.utils.ConnectionIssues
 import android.content.res.Configuration
 import com.andrerinas.openheadunit.utils.Settings
@@ -1081,12 +1082,40 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    /** Flash drive diagnostics banner. Added in onStart, removed in onStop: the singleton never holds this activity longer. */
+    private val diagnosticsListener = AutoDiagnostics.Listener { renderDiagnosticsBanner(it) }
+
+    private fun renderDiagnosticsBanner(state: AutoDiagnostics.State) {
+        val banner = findViewById<View>(R.id.diagnostics_banner) ?: return
+        val text = findViewById<android.widget.TextView>(R.id.diagnostics_text) ?: return
+        val dismiss = findViewById<View>(R.id.diagnostics_dismiss)
+        val message: String? = when (state) {
+            is AutoDiagnostics.State.Idle -> null
+            is AutoDiagnostics.State.Writing -> getString(R.string.fiorino_diag_banner_writing, state.progress)
+            is AutoDiagnostics.State.Done ->
+                if (AutoDiagnostics.acknowledged) null else getString(R.string.fiorino_diag_banner_done)
+            is AutoDiagnostics.State.Failed -> if (AutoDiagnostics.acknowledged) null else state.message
+        }
+        if (message == null) {
+            banner.visibility = View.GONE
+            return
+        }
+        text.text = message
+        // A running dump cannot be dismissed: the drive must not be pulled out from under it.
+        val writing = state is AutoDiagnostics.State.Writing
+        dismiss?.visibility = if (writing) View.GONE else View.VISIBLE
+        dismiss?.setOnClickListener { AutoDiagnostics.acknowledge() }
+        banner.visibility = View.VISIBLE
+    }
+
     override fun onStart() {
         super.onStart()
+        AutoDiagnostics.addListener(diagnosticsListener)
     }
 
     override fun onStop() {
         super.onStop()
+        AutoDiagnostics.removeListener(diagnosticsListener)
         // Free media resources whenever the activity is backgrounded. Covers user
         // pressing Home, AapProjectionActivity coming to front (success), and
         // navigating to SettingsActivity. The connection itself keeps running in
@@ -1663,6 +1692,7 @@ class MainActivity : BaseActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        AutoDiagnostics.removeListener(diagnosticsListener)
         ActivityState.release(this, findViewById(R.id.auto_connect_loading_custom_image))
         if (isFinishReceiverRegistered) {
             unregisterReceiver(finishReceiver)

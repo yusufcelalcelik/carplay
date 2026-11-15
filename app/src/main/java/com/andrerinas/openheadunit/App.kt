@@ -128,6 +128,15 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
 
         // Register the main broadcast receiver safely for Android 14+ using ContextCompat
         ContextCompat.registerReceiver(this, AapBroadcastReceiver(), AapBroadcastReceiver.filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        // Zero-touch diagnostics: with a flash drive plugged in, the log and a firmware Bluetooth
+        // dump are written to it. Started here, not in the service, so it also runs when the
+        // user only opens the app. Needs no settings, so it is safe in Direct Boot as well.
+        try {
+            com.andrerinas.openheadunit.utils.AutoDiagnostics.start(this)
+        } catch (e: Exception) {
+            AppLog.w("App: failed to start the automatic diagnostics: ${e.message}")
+        }
     }
 
     /**

@@ -2,8 +2,6 @@ package com.andrerinas.openheadunit.utils
 
 import android.content.Context
 import android.os.Build
-import android.os.Environment
-import androidx.core.content.ContextCompat
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
@@ -59,7 +57,8 @@ object UsbLogWriter {
             while (!me.isInterrupted) {
                 if (writer == null && ++sinceProbe >= 5) {
                     sinceProbe = 0
-                    val dir = findDirectory(context)
+                    // A volume that vanishes mid-lookup must cost this probe, not the thread.
+                    val dir = try { findDirectory(context) } catch (_: Exception) { null }
                     if (dir != null) {
                         try {
                             writer = open(dir)
@@ -94,6 +93,8 @@ object UsbLogWriter {
             LogRing.release()
             // A newer start() may already own the status; only the current thread, or none, resets it.
             synchronized(this) {
+                // A thread that died on its own must not leave start() believing it still runs.
+                if (thread === me) thread = null
                 if (thread == null) status = "Kapalı"
             }
         }
@@ -114,14 +115,7 @@ object UsbLogWriter {
     }
 
     private fun findDirectory(context: Context): File? {
-        val internal = HashSet<String>()
-        try { internal.add(Environment.getExternalStorageDirectory().canonicalPath) } catch (_: Exception) {}
-        // App-specific folders on removable volumes need no storage permission. [0] is internal.
-        val appDirs = ContextCompat.getExternalFilesDirs(context, null).drop(1).filterNotNull()
-            .filter { UsbVolumeFinder.isWritable(it) }
-        val root = appDirs.firstOrNull()
-            ?: UsbVolumeFinder.candidates(UsbVolumeFinder.DEFAULT_ROOTS.map(::File), internal).firstOrNull()
-            ?: return null
+        val root = UsbVolumeFinder.findRoot(context) ?: return null
         val dir = File(root, DIR_NAME)
         return if (dir.isDirectory || dir.mkdirs()) dir else null
     }

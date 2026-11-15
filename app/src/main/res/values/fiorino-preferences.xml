@@ -61,4 +61,19 @@
     <string name="fiorino_wireless_method_other">Diğer (gelişmiş ayarlardan seçildi)</string>
     <string name="fiorino_headunit_server_steps">Headunit Server kurulumu:\n(a) Bir kez: Telefonda Android Auto ayarlarını aç, sürüm satırına 10 kez dokunarak geliştirici ayarlarını etkinleştir.\n(b) Bir kez: Telefonun hotspot’unu 2,4 GHz olarak ayarla ve teybin Wi-Fi’sini bu hotspot’a bağla.\n(c) Her yolculukta: Telefonun hotspot’unu aç, sonra Android Auto’nun üç nokta menüsünden “Start head unit server” (Başlat) seçeneğini seç. Teyp telefonu kendisi bulur.</string>
     <string name="fiorino_bt_advice_headunit_server">Bluetooth gerektirmeyen kablosuz bir seçenek de var: Ayarlar → Kablosuz bağlantı yöntemi → Headunit Server.</string>
+    <string name="fiorino_connection_category">Bağlantı</string>
+    <string name="fiorino_advanced">Gelişmiş ayarlar</string>
+    <string name="fiorino_advanced_hint">Ses, mikrofon, görüntü, kayıt ve eski kurulum ayarları</string>
+    <string name="fiorino_diag_write">Teşhis verisini flash belleğe yaz</string>
+    <string name="fiorino_diag_info">Flash bellek takılıyken teşhis verisi kendiliğinden yazılır.</string>
+    <string name="fiorino_diag_starting">Başlıyor</string>
+    <string name="fiorino_diag_status_no_drive">Flash bellek takılı değil</string>
+    <string name="fiorino_diag_status_ready">Flash bellek takılı. Yazmak için dokun.</string>
+    <string name="fiorino_diag_status_writing">Yazılıyor… %1$s</string>
+    <string name="fiorino_diag_status_done">Yazıldı: %1$s</string>
+    <string name="fiorino_diag_banner_writing">Teşhis verisi flash belleğe yazılıyor… Flash\'ı çıkarma. (%1$s)</string>
+    <string name="fiorino_diag_banner_done">Teşhis verisi yazıldı. Flash belleği çıkarabilirsin.</string>
+    <string name="fiorino_diag_failed">Teşhis verisi yazılamadı: %1$s</string>
+    <string name="fiorino_diag_no_drive">Flash bellek bulunamadı. Flash belleği takıp tekrar dene.</string>
+    <string name="fiorino_diag_dismiss">Kapat</string>
 </resources>

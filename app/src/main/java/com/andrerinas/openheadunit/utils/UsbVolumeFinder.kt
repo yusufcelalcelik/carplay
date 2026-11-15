@@ -1,5 +1,8 @@
 package com.andrerinas.openheadunit.utils
 
+import android.content.Context
+import android.os.Environment
+import androidx.core.content.ContextCompat
 import java.io.File
 
 /**
@@ -15,6 +18,22 @@ object UsbVolumeFinder {
         "emulated", "self", "sdcard0", "sdcard", "shell", "secure", "asec", "obb", "runtime",
         "user", "knox-emulated", "container", "sdcard_internal", "usb_storage_root"
     )
+
+    /**
+     * The writable root of a real removable volume, or null when none is mounted. Never internal
+     * storage. App-specific folders on removable volumes need no storage permission
+     * (getExternalFilesDirs()[0] is the internal one); otherwise the mount points are searched.
+     * Does file I/O: call from a background thread.
+     */
+    fun findRoot(context: Context): File? {
+        val internal = HashSet<String>()
+        try { internal.add(Environment.getExternalStorageDirectory().canonicalPath) } catch (_: Exception) {}
+        val appDirs = try {
+            ContextCompat.getExternalFilesDirs(context, null).drop(1).filterNotNull().filter { isWritable(it) }
+        } catch (_: Exception) { emptyList() }
+        return appDirs.firstOrNull()
+            ?: candidates(DEFAULT_ROOTS.map(::File), internal).firstOrNull()
+    }
 
     /** Writable candidate directories, drives named like USB first. Depth 2 below each root. */
     fun candidates(roots: List<File>, internal: Set<String> = emptySet()): List<File> {
