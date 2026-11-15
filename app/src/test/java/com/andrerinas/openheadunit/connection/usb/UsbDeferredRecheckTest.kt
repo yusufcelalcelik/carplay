@@ -429,7 +429,8 @@ class UsbDeferredRecheckTest {
 
     private fun switching(bus: RecoveryBus, issued: Boolean, entered: java.util.concurrent.CountDownLatch? = null,
         reenumerates: Boolean = false, duringRequest: () -> Unit = {}) = mockConstruction(UsbAccessoryMode::class.java) { mode, _ ->
-        `when`(mode.connectAndSwitch(bus.stale, false)).thenAnswer {
+        // The first recovery step on an accessory-mode device is the USB reset (no AOA re-switch).
+        `when`(mode.resetDevice(bus.stale)).thenAnswer {
             check(bus.gate.await(5, java.util.concurrent.TimeUnit.SECONDS))
             entered?.countDown()
             duringRequest()
@@ -776,16 +777,18 @@ class UsbDeferredRecheckTest {
         }
     }
 
-    @Test fun aSuccessfulReswitchReplaysAccessoryOnly() = fixture { f ->
+    @Test fun aSuccessfulUsbResetReplaysAQueuedScanInFull() = fixture { f ->
         val bus = RecoveryBus(f)
         stubRetry(f, bus)
         switching(bus, issued = true, reenumerates = true).use {
             val finished = endHandshake(f, bus)
-            f.check() // Independent attach notification received while the switch owns the slot.
+            f.check() // Independent attach notification received while the reset owns the slot.
             settled(f, finished)
             f.queue.drain()
-            verify(f.launcher, times(1)).checkAlreadyConnected(true, false, null, true)
-            verify(f.launcher, times(1)).checkAlreadyConnected(true, false, null, false)
+            // A reset is not an AOA switch: it leaves no "old normal-mode device" marker, so the
+            // queued scan replays as an ordinary scan, not accessory-only.
+            verify(f.launcher, never()).checkAlreadyConnected(true, false, null, true)
+            verify(f.launcher, atLeast(1)).checkAlreadyConnected(true, false, null, false)
         }
     }
 

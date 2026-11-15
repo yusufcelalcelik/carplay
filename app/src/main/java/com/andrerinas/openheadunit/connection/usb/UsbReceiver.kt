@@ -32,6 +32,9 @@ class UsbReceiver(private val mListener: Listener)          // USB Broadcast Rec
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         AppLog.i("USB Intent: $intent")
+        if (action == UsbManager.ACTION_USB_ACCESSORY_DETACHED || action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+            logSinceLastInbound(context, action)
+        }
 
         if (action == UsbManager.ACTION_USB_ACCESSORY_DETACHED) {
             mListener.onUsbAccessoryDetach()
@@ -58,6 +61,17 @@ class UsbReceiver(private val mListener: Listener)          // USB Broadcast Rec
                     mListener.onUsbPermission(permissionGranted, connect, device)
                 }
             }
+        }
+    }
+
+    /** How long the phone had been silent when the cable event arrived: tells a pull from a stall. */
+    private fun logSinceLastInbound(context: Context, action: String) {
+        try {
+            val last = com.andrerinas.openheadunit.App.provide(context).commManager.lastAapMessageMs
+            val ago = if (last > 0L) "${android.os.SystemClock.elapsedRealtime() - last}ms ago" else "unknown (no live session or none received yet)"
+            AppLog.i("UsbReceiver: $action; last inbound AAP message: $ago")
+        } catch (e: Exception) {
+            AppLog.w("UsbReceiver: $action; last inbound age unavailable: ${e.message}")
         }
     }
 

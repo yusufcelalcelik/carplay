@@ -2503,6 +2503,7 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
         // no group. standardCreateGroup() is what advances the index when that happens.
         // Before the first channel request, so a refusal below always has the domain above it.
         logWifiCountrySourceDump()
+        WifiP2pOperatingChannelRecord.requestedChannel = 0
         val pinnedChannel = FiveGhzChannelPolicy.pinnedChannel(chosenChannel)
         val ladder = WifiP2pOperatingChannelPolicy.attemptChannels(
             sdkInt = Build.VERSION.SDK_INT,
@@ -2555,16 +2556,70 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
             standardCreateGroup(mgr, ch, 0, NATIVE_GROUP_MODE_STANDARD_LEGACY)
             return
         }
+        // The 2.4 GHz rung is a fixed 6 in the ladder; here, and only here (a bring-up with no group
+        // and no session), it is replaced by the emptiest of 1/6/11. The pick is kept for the life
+        // of the process and dropped only when a group is torn down for a failure.
+        val gen = generation
+        val proceed = { chosen: Int ->
+            if (!supersededByStop(gen, "the operating channel request")) {
+                requestOperatingChannel(mgr, ch, chosen, ladder.size, ladderLabel)
+            }
+        }
+        if (operatingChannel == WifiP2pOperatingChannelPolicy.CHANNEL_24_GHZ) {
+            chooseLegacy24GhzChannel(proceed)
+        } else {
+            proceed(operatingChannel)
+        }
+    }
+
+    /** Remembered 2.4 GHz pick for this process run; 0 = none yet. Main thread only. */
+    private var legacy24GhzChannel = 0
+    private val channelSurvey by lazy { WifiP2pChannelSurvey(context, handler) }
+
+    /**
+     * 1, 6 or 11 for the 2.4 GHz rung. Scans only when nothing is up: a live session, a joined
+     * client or a connected projection keeps the remembered pick (or the fixed 6), because a scan
+     * competes with the link for the one radio.
+     */
+    private fun chooseLegacy24GhzChannel(then: (Int) -> Unit) {
+        val kept = legacy24GhzChannel
+        if (kept != 0) { then(kept); return }
+        if (projectionBusy() || isClientConnected) {
+            AppLog.i("WifiDirectManager: a session or client is up, so no 2.4 GHz channel survey; using channel ${WifiP2pOperatingChannelPolicy.CHANNEL_24_GHZ}.")
+            then(WifiP2pOperatingChannelPolicy.CHANNEL_24_GHZ)
+            return
+        }
+        try {
+            channelSurvey.choose { picked ->
+                legacy24GhzChannel = picked
+                then(picked)
+            }
+        } catch (e: Exception) {
+            AppLog.w("WifiDirectManager: 2.4 GHz channel survey failed (${e.message}); using channel ${WifiP2pOperatingChannelPolicy.CHANNEL_24_GHZ}.")
+            then(WifiP2pOperatingChannelPolicy.CHANNEL_24_GHZ)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestOperatingChannel(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        operatingChannel: Int,
+        rungs: Int,
+        ladderLabel: String,
+    ) {
+        val frequency = WifiP2pOperatingChannelPolicy.frequencyMhzFor(operatingChannel)
         AppLog.i(
             "WifiDirectManager: no band request below Android 10, so asking for operating channel " +
                 "$operatingChannel ($frequency MHz) instead - rung ${legacyChannelAttempt + 1} of " +
-                "${ladder.size} ($ladderLabel). The group cannot be told which band to use here; " +
+                "$rungs ($ladderLabel). The group cannot be told which band to use here; " +
                 "this restricts which frequencies it may pick."
         )
         markP2pRequest()
         WifiP2pChannelCompat.setOperatingChannel(mgr, ch, operatingChannel, handler) { applied, answered, detail ->
             legacyChannelRestrictionApplied = applied
             if (applied) {
+                WifiP2pOperatingChannelRecord.requestedChannel = operatingChannel
                 AppLog.i("WifiDirectManager: operating channel $operatingChannel ($frequency MHz) $detail.")
             } else if (answered) {
                 AppLog.w(
@@ -2866,6 +2921,7 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
                     // restriction: naming 2.4 GHz gives the unit somewhere to go, and clearing is
                     // what happens once every rung has been offered.
                     legacyChannelAttempt++
+                    legacy24GhzChannel = 0   // torn down for a failure: look at the air again
                     AppLog.w(
                         "WifiDirectManager: no group formed while an operating channel was requested " +
                             "($reasonStr) - this unit cannot host a group owner on that band. Trying " +
@@ -3095,7 +3151,7 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
                 AppLog.w("WifiDirectManager: Native AA — phone still not connected after $nativeRecreateCount recreations ($reason); giving up until the next start.")
                 return
             }
-            NativeJoinRecoveryPolicy.Step.RECREATE -> Unit
+            NativeJoinRecoveryPolicy.Step.RECREATE -> legacy24GhzChannel = 0   // torn down for a failure
         }
         val screen = ScreenPower.isInteractive(context)
         // The watchdog asks again, so a recreate that the wake does not rebuild is not lost.
@@ -3156,6 +3212,7 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
                 AppLog.i("WifiDirectManager: the no-band group is on $frequency MHz, so the banded refusal is not stored.")
             }
         }
+        if (frequency > 0) WifiP2pOperatingChannelRecord.groupFrequencyMhz = frequency
         val frequencyText = if (frequency > 0) "$frequency MHz" else "frequency unknown"
         val message = "Native AA WiFi Direct: $band ($frequencyText), $nativeGroupCreationMode"
         if (message == lastNativeGroupStatusMessage) return

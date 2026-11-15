@@ -109,6 +109,24 @@ internal class AapControlMedia(
         return 0
     }
 
+    /** One line per session, written when the video window is announced: what this session actually runs with. */
+    private fun logSessionProfile(videoAckWindow: Int) {
+        try {
+            val settings = aapTransport.settings
+            val wireless = aapTransport.isWireless
+            AppLog.i(
+                "Session profile: transport=%s, viewMode=%s, audio=%s, adaptiveVideo=%s, videoAckWindow=%d, " +
+                    "wifiDirectChannel=%s",
+                if (wireless) "wifi" else "usb", settings.viewMode,
+                if (ServiceDiscoveryResponse.lastAnnouncedAac) "AAC" else "PCM",
+                if (settings.adaptiveVideoQuality) "on" else "off", videoAckWindow,
+                if (wireless) com.andrerinas.openheadunit.connection.wifi.direct.WifiP2pOperatingChannelRecord.describe() else "n/a"
+            )
+        } catch (e: Exception) {
+            AppLog.d("Session profile line failed: ${e.message}")
+        }
+    }
+
     private fun mediaSinkSetupRequest(request: Media.MediaSetupRequest, channel: Int): Int {
 
         AppLog.i("Media Sink Setup Request: %d on channel %s", request.type, Channel.name(channel))
@@ -122,6 +140,7 @@ internal class AapControlMedia(
             VideoFallbackPolicy.configurationIndices(offered).forEach { addConfigurationIndices(it) }
         }.build()
         AppLog.i("Config response: %s (maxUnacked=%d)", configResponse, maxUnacked)
+        if (channel == Channel.ID_VID) logSessionProfile(maxUnacked)
         val msg = AapMessage(channel, Media.MsgType.MEDIA_MESSAGE_CONFIG_VALUE, configResponse)
         if (channel == Channel.ID_VID) {
             if (aapTransport.sendVideoSetupResponse(msg)) aapTransport.gainVideoFocus()

@@ -5,7 +5,12 @@ import com.andrerinas.openheadunit.connection.ConnectionPriorityPolicy
 import com.andrerinas.openheadunit.connection.ConnectionAdmission
 
 /**
- * Bounds attempts to recover an accessory after a failed handshake: re-switch, then USB reset.
+ * Bounds attempts to recover an accessory after a failed handshake or a lost session: USB reset,
+ * a short wait, a second USB reset, then give up.
+ *
+ * The AOA switch (RESWITCH) is no longer part of the ladder: recovery only ever runs on a device
+ * that is already in accessory mode (VID 0x18D1, PID 0x2D00..0x2D05), and an accessory-mode device
+ * does not accept the AOA control requests, so that step could only burn one of the few attempts.
  * Neither command proves that the peer has discarded its GAL/TLS session. In particular, a
  * USB-to-Wi-Fi relay can reopen its gadget while retaining the phone-side TCP connection.
  */
@@ -18,7 +23,14 @@ object StaleAccessoryRecoveryPolicy {
 
     const val DETACH_WAIT_MS = 5_000L
     const val REATTACH_WAIT_MS = 10_000L
-    const val MAX_STEPS = 2
+    /** Ladder length including the final give-up decision. */
+    const val MAX_STEPS = 3
+
+    /** Hardware steps before giving up. */
+    const val MAX_HARDWARE_STEPS = MAX_STEPS - 1
+
+    /** Pause between the first reset and the second. */
+    const val RESET_SPACING_MS = 2_000L
 
     /**
      * A failed control transfer/reset does not prove that the device ignored it. Observe the
@@ -67,14 +79,14 @@ object StaleAccessoryRecoveryPolicy {
         inAccessoryMode: Boolean,
         cancelledByUser: Boolean,
         stepsInEpisode: Int,
+        afterLinkLoss: Boolean = false,
     ): Step {
-        val stale = failure == HandshakeFailure.TRANSPORT_ERROR || failure == HandshakeFailure.SSL
+        // After a session that was lost with the phone still attached, any failed reconnect (even a
+        // silent peer) means the phone kept its old session: a reset is the only way to drop it.
+        val stale = failure == HandshakeFailure.TRANSPORT_ERROR || failure == HandshakeFailure.SSL ||
+            (afterLinkLoss && failure != HandshakeFailure.NONE)
         if (!stale || !inAccessoryMode || cancelledByUser) return Step.NONE
-        return when (stepsInEpisode) {
-            0 -> Step.RESWITCH
-            1 -> Step.USB_RESET
-            else -> Step.GIVE_UP
-        }
+        return if (stepsInEpisode < MAX_HARDWARE_STEPS) Step.USB_RESET else Step.GIVE_UP
     }
 
     fun observe(detached: Boolean, reattached: Boolean, elapsedMs: Long): Observation = when {

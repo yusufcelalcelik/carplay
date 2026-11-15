@@ -32,7 +32,7 @@
     <string name="fiorino_bt_verdict_no_adapter">Bu teypte Android’in kullanabildiği bir Bluetooth yok. Fabrika CAR-KIT ayrı bir modülde çalışıyor olabilir; Android Auto ona doğrudan erişemez.</string>
     <string name="fiorino_bt_verdict_never_on">Teybin Android Bluetooth’u açma isteğini kabul ediyor ama hiç açılmıyor. Bu, Bluetooth’un Android’e değil ayrı bir seri modüle bağlı olduğu teyplerde görülür. Her denemede aynı oluyorsa tekrar denemek sonucu değiştirmez.</string>
     <string name="fiorino_bt_verdict_no_server">Teybin Bluetooth’u açık ama Android Auto için dinleme kaydı açmayı reddediyor. Bu teybin Bluetooth katmanı sunucu bağlantısını desteklemiyor olabilir.</string>
-    <string name="fiorino_bt_advice_usb_bridge">Kablosuz kullanım için önerilen yol: eski bir telefonu “USB köprü” olarak bağlamak (bu ekranın en üstündeki seçenek). Kablolu Android Auto da çalışır.</string>
+    <string name="fiorino_bt_advice_usb_bridge">Kablosuz kullanım için önerilen yol: eski bir telefonu “USB köprü” olarak bağlamak (bu ekranın altındaki Gelişmiş bölümünde). Kablolu Android Auto da çalışır.</string>
     <string name="fiorino_px3_bt_try">Bluetooth’u dene</string>
     <string name="fiorino_px3_bt_checking">Teybin Android Bluetooth servisi kontrol ediliyor…</string>
     <string name="fiorino_microntek_detected">Microntek Android Auto arayüzü bulundu. Native alıcıyı etkinleştirerek bu yolu dene.</string>
@@ -76,4 +76,26 @@
     <string name="fiorino_diag_failed">Teşhis verisi yazılamadı: %1$s</string>
     <string name="fiorino_diag_no_drive">Flash bellek bulunamadı. Flash belleği takıp tekrar dene.</string>
     <string name="fiorino_diag_dismiss">Kapat</string>
+    <string name="fiorino_title_settings">Ayarlar</string>
+    <string name="fiorino_title_all_settings">Tüm ayarlar</string>
+    <string name="fiorino_title_advanced">Gelişmiş</string>
+    <string name="fiorino_simple_wireless_method_hint">Telefonla nasıl bağlanılacağını seçer</string>
+    <string name="fiorino_simple_pick_phone">Telefonu seç</string>
+    <string name="fiorino_simple_pick_phone_hint">Hangi telefona bağlanılacağını seçer</string>
+    <string name="fiorino_simple_sound_category">Ses</string>
+    <string name="fiorino_simple_speed_volume_hint">Hız arttıkça ses kendiliğinden yükselir</string>
+    <string name="fiorino_simple_ducking_hint">Anons sırasında müzik kısılır</string>
+    <string name="fiorino_simple_mic_test_hint">Mikrofonun çalışıp çalışmadığını dener</string>
+    <string name="fiorino_simple_display_category">Ekran</string>
+    <string name="fiorino_simple_density">Yazı ve düğme boyutu</string>
+    <string name="fiorino_simple_density_hint">Ekrandaki öğeleri küçültür veya büyütür</string>
+    <string name="fiorino_simple_diag_logging">Teşhis kaydı</string>
+    <string name="fiorino_simple_diag_logging_hint">Sorun incelenebilsin diye kayıt tutar</string>
+    <string name="fiorino_simple_more_category">Diğer</string>
+    <string name="fiorino_all_settings">Tüm ayarlar</string>
+    <string name="fiorino_all_settings_hint">Bütün ayarlar ve uzman seçenekleri</string>
+    <string name="fiorino_back_to_simple">← Sade ayarlar</string>
+    <string name="fiorino_back_to_simple_hint">Günlük kullanım ayarlarına dön</string>
+    <string name="fiorino_advanced_open">Açık — kapatmak için dokun</string>
+    <string name="fiorino_advanced_closed">Kapalı — uzman ayarları için dokun</string>
 </resources>

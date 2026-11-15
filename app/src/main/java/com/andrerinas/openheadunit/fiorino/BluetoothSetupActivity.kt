@@ -39,6 +39,8 @@ class BluetoothSetupActivity : VehiclePreferencesActivity() {
 
     override val titleResource = R.string.fiorino_connection
     private var connectionMessage: String? = null
+    /** Memory only: the expert rows are collapsed every time the screen opens. */
+    private var expertExpanded = false
     private val pairingOwner = Any()
     private var pairingRequest: Job? = null
     private var legacyEnableRequest: Job? = null
@@ -105,13 +107,8 @@ class BluetoothSetupActivity : VehiclePreferencesActivity() {
         updatePreferences()
     }
     private fun updatePreferences() {
-        showPreferences(listOf(
-            SettingItem.SettingEntry("usbBridge", R.string.fiorino_usb_bridge,
-                "Aracın kablolu Android Auto girişine eski telefonu adaptör olarak bağla") {
-                startActivity(Intent(this, com.andrerinas.openheadunit.bridge.UsbBridgeActivity::class.java))
-            },
-            SettingItem.SettingEntry("carPlayAddress", R.string.fiorino_carplay_address,
-                "Otomatik okunamayan alıcı Bluetooth adresini bir kez kaydet") { configureCarPlayAddress() },
+        // What a driver needs to pair the phone and start the native receiver, in the usual order.
+        val everyday = listOf(
             SettingItem.CategoryHeader("native", R.string.fiorino_native_setup),
             SettingItem.SettingEntry("projectionPhone", R.string.fiorino_select_phone,
                 "Android Auto veya CarPlay • hangi telefona bağlanmak istiyorsun?") {
@@ -127,23 +124,38 @@ class BluetoothSetupActivity : VehiclePreferencesActivity() {
                 "Alıcıyı açık tutarak 3 dakikalık Android Auto eşleştirme penceresi aç") {
                 requestBluetooth(BluetoothAction.DISCOVER)
             },
+            SettingItem.SettingEntry("selectPhone", R.string.fiorino_select_phone,
+                settings.nativePreferredDeviceMac.ifBlank { "Henüz seçilmedi" }) { choosePhone() },
+            SettingItem.InfoBanner("instructions", R.string.fiorino_native_info)
+        )
+        // Expert rows, unchanged, behind the one "Gelişmiş" row at the bottom.
+        val expert = listOf(
+            SettingItem.SettingEntry("usbBridge", R.string.fiorino_usb_bridge,
+                "Aracın kablolu Android Auto girişine eski telefonu adaptör olarak bağla") {
+                startActivity(Intent(this, com.andrerinas.openheadunit.bridge.UsbBridgeActivity::class.java))
+            },
+            SettingItem.SettingEntry("carPlayAddress", R.string.fiorino_carplay_address,
+                "Otomatik okunamayan alıcı Bluetooth adresini bir kez kaydet") { configureCarPlayAddress() },
             SettingItem.SettingEntry("receiverName", R.string.fiorino_receiver_name,
                 "Fiorino Auto") { setReceiverName() },
             SettingItem.ToggleSettingEntry("dataOnlyBluetooth", R.string.fiorino_data_only_bluetooth,
                 R.string.fiorino_data_only_bluetooth_help, settings.fiorinoDataOnlyBluetooth) {
                 settings.fiorinoDataOnlyBluetooth = it
             },
-            SettingItem.SettingEntry("selectPhone", R.string.fiorino_select_phone,
-                settings.nativePreferredDeviceMac.ifBlank { "Henüz seçilmedi" }) { choosePhone() },
             SettingItem.SettingEntry("manageDevices", R.string.fiorino_select_phone,
                 "Telefon kayıtlarını temizle / Bluetooth eşleşmelerini yönet") { ProjectionPhonePicker.manageSavedDevices(this) },
-            SettingItem.InfoBanner("instructions", R.string.fiorino_native_info),
             SettingItem.SettingEntry("systemBluetooth", R.string.fiorino_system_bluetooth,
                 "Ayrı OEM modülünde fabrika uygulamasından eşleştir") {
                 try { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
                 catch (_: Exception) { message("Teybin fabrika Bluetooth uygulamasını aç.") }
             }
-        ))
+        )
+        val toggle = SettingItem.SettingEntry("advanced", R.string.fiorino_title_advanced,
+            getString(if (expertExpanded) R.string.fiorino_advanced_open else R.string.fiorino_advanced_closed)) {
+            expertExpanded = !expertExpanded
+            updatePreferences()
+        }
+        showPreferences(everyday + toggle + if (expertExpanded) expert else emptyList())
     }
     private fun androidRadioEnabled(): Boolean = runCatching {
         BluetoothHelper.getBluetoothAdapter(this)?.isEnabled == true

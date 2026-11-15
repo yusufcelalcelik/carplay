@@ -131,7 +131,7 @@ class SettingsFragment : Fragment() {
     // Wireless items here only appear in Basic when the user connects wirelessly (see filterSettings).
     private val basicSettingIds = setOf(
         // General
-        "fiorino", "autoOptimize", "connectionMode", "appLanguage", "listenForUsbDevices",
+        "simpleSettings", "fiorino", "autoOptimize", "connectionMode", "appLanguage", "listenForUsbDevices",
         // Wireless (shown in Basic only when WiFi is among the selected connection modes).
         // The hotspot entries come along with the transport choice: they only render once Hotspot
         // is picked, and on a device that will not let an app read its hotspot configuration the
@@ -599,11 +599,31 @@ class SettingsFragment : Fragment() {
         try {
             val navController = findNavController()
             if (!navController.navigateUp()) {
-                requireActivity().finish()
+                leaveSettings()
             }
         } catch (e: Exception) {
-            requireActivity().finish()
+            leaveSettings()
         }
+    }
+
+    /** The root of the full list: back goes to the simple page when that is where the user came from. */
+    private fun leaveSettings() {
+        (activity as? SettingsActivity)?.leaveFullSettings() ?: requireActivity().finish()
+    }
+
+    /** The "Sade ayarlar" entry, with the same unsaved-changes question as the back button. */
+    private fun goToSimpleSettings() {
+        val host = activity as? SettingsActivity ?: return
+        if (!hasChanges) {
+            host.openSimplePage()
+            return
+        }
+        MaterialAlertDialogBuilder(requireContext(), R.style.DarkAlertDialog)
+            .setTitle(R.string.unsaved_changes)
+            .setMessage(R.string.unsaved_changes_message)
+            .setPositiveButton(R.string.discard) { _, _ -> host.openSimplePage() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun updateSaveButtonState() {
@@ -862,6 +882,12 @@ class SettingsFragment : Fragment() {
         val app = App.provide(requireContext())
         val scrollState = settingsRecyclerView.layoutManager?.onSaveInstanceState()
         val items = mutableListOf<SettingItem>()
+        // Way back to the simple landing page, at the very top.
+        items.add(SettingItem.SettingEntry(
+            stableId = "simpleSettings", nameResId = R.string.fiorino_back_to_simple,
+            value = getString(R.string.fiorino_back_to_simple_hint),
+            onClick = { goToSimpleSettings() }
+        ))
         scopeNotice()?.let { items.add(it) }
 
         // --- General Settings ---
@@ -872,7 +898,9 @@ class SettingsFragment : Fragment() {
             value = "Ses, mikrofon, otomatik kalite ve DPI",
             onClick = {
                 val open = {
-                    startActivity(Intent(requireContext(), com.andrerinas.openheadunit.fiorino.FiorinoSettingsActivity::class.java))
+                    // The expert Fiorino list; the everyday page is the landing screen instead.
+                    startActivity(Intent(requireContext(), com.andrerinas.openheadunit.fiorino.FiorinoSettingsActivity::class.java)
+                        .putExtra(com.andrerinas.openheadunit.fiorino.FiorinoSettingsActivity.EXTRA_ADVANCED, true))
                     true
                 }
                 (activity as? SettingsActivity)?.openSetup(open) ?: open()
@@ -2981,6 +3009,7 @@ class SettingsFragment : Fragment() {
             },
             onRailCollapsedChanged = { settings.settingsRailCollapsed = it }
         )
+        view.findViewById<TextView>(R.id.settingsTitle)?.setText(R.string.fiorino_title_all_settings)
         updateSaveButtonState()
         applyRequestedSearchQuery()
     }

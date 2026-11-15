@@ -105,6 +105,27 @@ internal class AapAudio(
     }
 
     private val decoderSession: AudioDecoder.PlaybackSession
+
+    // Main thread only. Last forced rebuild of a dead output, to keep a genuine fault from looping.
+    private var lastForcedRebuildMs = -1L
+
+    private fun audioStateForLog(): String = try {
+        "audioMode=${audioManager.mode} musicActive=${audioManager.isMusicActive}"
+    } catch (e: Exception) { "audioState=unavailable(${e.javaClass.simpleName})" }
+
+    /** Runs on the main thread: the mixer that asked cannot be torn down from its own thread. */
+    private fun forceOutputRebuild(channel: Int, reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (!com.andrerinas.openheadunit.decoder.audio.PcmOutputRetryPolicy.rebuildAllowed(now, lastForcedRebuildMs)) {
+            AppLog.i("AapAudio: output rebuild for ${Channel.name(channel)} requested but only " +
+                "${now - lastForcedRebuildMs}ms since the last one; skipping ($reason)")
+            return
+        }
+        lastForcedRebuildMs = now
+        val done = audioDecoder.rebuildOutput(channel, decoderSession)
+        AppLog.w("AapAudio: forced output rebuild for ${Channel.name(channel)} done=$done: $reason ${audioStateForLog()}")
+    }
+
     init {
         decoderSession = audioDecoder.openSession(AudioDecoder.PlaybackCallbacks(
             activity = ::onAudioPlaybackStarted,
@@ -112,6 +133,8 @@ internal class AapAudio(
             retired = { channel, owner -> playbackLease.retire(channel, owner)?.let(::postPlaybackRelease) },
             canRender = { staticAudioFocus || !enableAudioSink ||
                 playbackLease.canRender(SystemClock.elapsedRealtime()) },
+            outputStuck = { channel, reason -> mainHandler.post { forceOutputRebuild(channel, reason) } },
+            audioState = ::audioStateForLog,
             onSessionClosed = {
                 playbackLease.close()
                 // Post before the shared output's bounded join; all resources belong to this AapAudio.

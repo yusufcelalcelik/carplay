@@ -34,6 +34,56 @@ class SettingsActivity : BaseActivity() {
         }
     }
 
+    /**
+     * Whether the full upstream list is what the user is looking at. False while the simple page
+     * (FiorinoSettingsActivity), launched for a result from here, covers this window.
+     */
+    private var showingAll = true
+    /** The simple page was the landing screen, so leaving the full list returns to it. */
+    private var cameFromSimple = false
+    private var simplePageDue = false
+    private val simplePage = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == com.andrerinas.openheadunit.fiorino.FiorinoSettingsActivity.RESULT_SHOW_ALL) showFullSettings()
+        else finish()
+    }
+
+    /**
+     * Opens the simple page through [openSetup], the same way the old Fiorino entry was opened, so
+     * the auto-connect hold that this activity keeps while visible also covers the simple page.
+     */
+    private fun showSimplePage() {
+        showingAll = false
+        findViewById<View>(R.id.settings_nav_host).visibility = View.INVISIBLE
+        openSetup {
+            simplePage.launch(Intent(this, com.andrerinas.openheadunit.fiorino.FiorinoSettingsActivity::class.java))
+            true
+        }
+    }
+
+    private fun showFullSettings() {
+        showingAll = true
+        findViewById<View>(R.id.settings_nav_host).visibility = View.VISIBLE
+    }
+
+    /**
+     * Back from the root of the full list: the simple page when that is where the user came from.
+     * The list is rebuilt (recreate) so that nothing unsaved or half typed in it comes back later.
+     */
+    fun leaveFullSettings() {
+        if (cameFromSimple) openSimplePage() else finish()
+    }
+
+    /** The "Sade ayarlar" entry: the full list gives way to the simple page, which now owns "back". */
+    fun openSimplePage() {
+        cameFromSimple = true
+        showingAll = false
+        simplePageDue = true
+        // openSetup keeps the auto-connect hold across the recreate; onResume then opens the page.
+        openSetup { recreate(); true }
+    }
+
     internal fun onExternalSetupExit(action: String?, reason: String?) {
         if (action != Intent.ACTION_SCREEN_OFF &&
             !(action == Intent.ACTION_CLOSE_SYSTEM_DIALOGS && reason in setOf("homekey", "recentapps"))) return
@@ -143,6 +193,27 @@ class SettingsActivity : BaseActivity() {
             } catch (_: Exception) {}
         }
 
+        // The first thing "Ayarlar" shows is the simple page. Callers that point at a particular
+        // row or sub-screen (search query, destination) and EXTRA_SHOW_ALL want the full list.
+        val wantsFullList = intent?.getBooleanExtra(EXTRA_SHOW_ALL, false) == true ||
+            !intent?.getStringExtra(EXTRA_SEARCH_QUERY).isNullOrBlank() || requestedDestination != 0
+        if (savedInstanceState == null) {
+            cameFromSimple = !wantsFullList
+            if (cameFromSimple) {
+                // Launched from onResume: openSetup's hold must be set after onResume clears it,
+                // and right before this window pauses, as it is for every other setup page.
+                simplePageDue = true
+                showingAll = false
+                findViewById<View>(R.id.settings_nav_host).visibility = View.INVISIBLE
+            }
+        } else {
+            cameFromSimple = savedInstanceState.getBoolean(KEY_CAME_FROM_SIMPLE, false)
+            simplePageDue = savedInstanceState.getBoolean(KEY_SIMPLE_DUE, false)
+            // Unknown or restored without the simple page: fall back to the full list.
+            showingAll = savedInstanceState.getBoolean(KEY_SHOWING_ALL, true)
+            findViewById<View>(R.id.settings_nav_host).visibility = if (showingAll) View.VISIBLE else View.INVISIBLE
+        }
+
         val root = findViewById<View>(R.id.settings_nav_host)
         // Never the projection: this window has a search box and its own decor, so its content area
         // is not the canvas the video is drawn into.
@@ -171,6 +242,10 @@ class SettingsActivity : BaseActivity() {
         if (externalSetupOwner?.get() === this) externalSetupOwner = null
         isForeground = true
         AapService.instance?.onSettingsScreenChanged(inForeground = true)
+        if (simplePageDue) {
+            simplePageDue = false
+            showSimplePage()
+        }
     }
 
     override fun onPause() {
@@ -212,6 +287,9 @@ class SettingsActivity : BaseActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_SHOWING_ALL, showingAll)
+        outState.putBoolean(KEY_CAME_FROM_SIMPLE, cameFromSimple)
+        outState.putBoolean(KEY_SIMPLE_DUE, simplePageDue)
         outState.putBoolean(KEY_EXTERNAL_SETUP, externalSetupPending)
         outState.putLong(KEY_EXTERNAL_SETUP_GENERATION, externalSetupGeneration)
         super.onSaveInstanceState(outState)
@@ -248,11 +326,17 @@ class SettingsActivity : BaseActivity() {
             if (currentVisibilityOwner !== owner.visibilityOwner) return
             owner.releaseExternalSetup()
         }
+        private const val KEY_SHOWING_ALL = "settings_showing_all"
+        private const val KEY_CAME_FROM_SIMPLE = "settings_came_from_simple"
+        private const val KEY_SIMPLE_DUE = "settings_simple_page_due"
         private const val KEY_EXTERNAL_SETUP = "external_setup_pending"
         private const val KEY_EXTERNAL_SETUP_GENERATION = "external_setup_generation"
         private const val KEY_CURRENT_DESTINATION = "current_nav_destination"
         // Optional destination id to open directly on launch (e.g. R.id.darkModeFragment).
         const val EXTRA_DESTINATION = "extra_destination"
+
+        /** Open the full upstream list instead of the simple landing page. */
+        const val EXTRA_SHOW_ALL = "extra_show_all"
 
         /**
          * Text to put in the settings search box on open, so a caller can land the user on one

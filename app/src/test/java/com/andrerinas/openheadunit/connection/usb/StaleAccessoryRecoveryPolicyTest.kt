@@ -6,6 +6,7 @@ import com.andrerinas.openheadunit.connection.usb.StaleAccessoryRecoveryPolicy.F
 import com.andrerinas.openheadunit.connection.usb.StaleAccessoryRecoveryPolicy.Observation
 import com.andrerinas.openheadunit.connection.usb.StaleAccessoryRecoveryPolicy.Step
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class StaleAccessoryRecoveryPolicyTest {
@@ -19,19 +20,20 @@ class StaleAccessoryRecoveryPolicyTest {
         inAccessoryMode: Boolean = true,
         cancelledByUser: Boolean = false,
         steps: Int = 0,
-    ) = StaleAccessoryRecoveryPolicy.decide(failure, inAccessoryMode, cancelledByUser, steps)
+        afterLinkLoss: Boolean = false,
+    ) = StaleAccessoryRecoveryPolicy.decide(failure, inAccessoryMode, cancelledByUser, steps, afterLinkLoss)
 
     private fun episode(steps: Int, msSince: Long, gaveUpOn: String? = null, now: String? = DEV) =
         StaleAccessoryRecoveryPolicy.stepsInEpisode(steps, msSince, gaveUpOn, now)
 
     @Test
-    fun `a send error on an accessory starts with the re-switch`() {
-        assertEquals(Step.RESWITCH, decide(HandshakeFailure.TRANSPORT_ERROR))
+    fun `a send error on an accessory starts with the USB reset`() {
+        assertEquals(Step.USB_RESET, decide(HandshakeFailure.TRANSPORT_ERROR))
     }
 
     @Test
-    fun `an SSL failure on an accessory starts with the re-switch`() {
-        assertEquals(Step.RESWITCH, decide(HandshakeFailure.SSL))
+    fun `an SSL failure on an accessory starts with the USB reset`() {
+        assertEquals(Step.USB_RESET, decide(HandshakeFailure.SSL))
     }
 
     @Test
@@ -60,13 +62,36 @@ class StaleAccessoryRecoveryPolicyTest {
     }
 
     @Test
-    fun `the second step is the USB reset`() {
+    fun `the second step is a second USB reset`() {
         assertEquals(Step.USB_RESET, decide(HandshakeFailure.SSL, steps = 1))
     }
 
     @Test
-    fun `after both steps the user is asked to replug`() {
+    fun `the ladder never re-switches an accessory`() {
+        for (steps in 0..5) for (f in HandshakeFailure.values())
+            for (loss in listOf(false, true))
+                assertNotEquals(Step.RESWITCH, decide(f, steps = steps, afterLinkLoss = loss))
+    }
+
+    @Test
+    fun `after both resets the user is asked to replug`() {
         assertEquals(Step.GIVE_UP, decide(HandshakeFailure.SSL, steps = 2))
+        assertEquals(2, StaleAccessoryRecoveryPolicy.MAX_HARDWARE_STEPS)
+        assertEquals(3, StaleAccessoryRecoveryPolicy.MAX_STEPS)
+    }
+
+    @Test
+    fun `after a lost session even a silent peer or an unnamed failure runs the ladder`() {
+        assertEquals(Step.USB_RESET, decide(HandshakeFailure.PEER_SILENT, afterLinkLoss = true))
+        assertEquals(Step.USB_RESET, decide(HandshakeFailure.OTHER, afterLinkLoss = true))
+        assertEquals(Step.GIVE_UP, decide(HandshakeFailure.PEER_SILENT, steps = 2, afterLinkLoss = true))
+    }
+
+    @Test
+    fun `a lost session still needs an accessory on the bus and no user hold`() {
+        assertEquals(Step.NONE, decide(HandshakeFailure.PEER_SILENT, inAccessoryMode = false, afterLinkLoss = true))
+        assertEquals(Step.NONE, decide(HandshakeFailure.PEER_SILENT, cancelledByUser = true, afterLinkLoss = true))
+        assertEquals(Step.NONE, decide(HandshakeFailure.NONE, afterLinkLoss = true))
     }
 
     @Test
@@ -114,7 +139,7 @@ class StaleAccessoryRecoveryPolicyTest {
             if (step == Step.RESWITCH || step == Step.USB_RESET) steps++
             step
         }
-        val expected = listOf(Step.RESWITCH, Step.USB_RESET) + List(8) { Step.GIVE_UP }
+        val expected = listOf(Step.USB_RESET, Step.USB_RESET) + List(8) { Step.GIVE_UP }
         assertEquals(expected, seen)
     }
 

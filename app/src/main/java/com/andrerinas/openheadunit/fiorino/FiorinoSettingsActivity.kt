@@ -17,13 +17,14 @@ import com.andrerinas.openheadunit.utils.ToastUtils
 
 /** Small vehicle-specific setup surface. Projection and transports remain in the upstream engine. */
 class FiorinoSettingsActivity : VehiclePreferencesActivity() {
-    override val titleResource = R.string.fiorino_settings
+    /** Advanced mode lists the expert Fiorino settings; the default is the short everyday page. */
+    private val advancedMode get() = intent?.getBooleanExtra(EXTRA_ADVANCED, false) == true
+    override val titleResource get() =
+        if (advancedMode) R.string.fiorino_title_advanced else R.string.fiorino_title_settings
     private var microphoneTestMessage = "Mikrofon testine hazır."
     @Volatile private var testing = false
     @Volatile private var testRecord: AudioRecord? = null
     private val testGeneration = java.util.concurrent.atomic.AtomicInteger()
-    /** Memory only: the screen opens with the advanced settings collapsed every time. */
-    private var advancedExpanded = false
     private val diagnosticsListener = AutoDiagnostics.Listener {
         if (!isFinishing && !isDestroyed) updatePreferences()
     }
@@ -61,43 +62,113 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     }
 
     private fun updatePreferences() {
+        showPreferences(if (advancedMode) advancedItems() else simpleItems())
+    }
+
+    /** The everyday page: only what a driver uses, then one entry to everything else. */
+    private fun simpleItems(): List<SettingItem> {
         val items = mutableListOf<SettingItem>()
-        val advanced = mutableListOf<SettingItem>()
-        // First screenful: the wireless method, the phone, and the diagnostics button. Nothing else.
-        items.add(SettingItem.CategoryHeader("connection", R.string.fiorino_connection_category))
-        val wirelessMethod = WirelessMethodPolicy.current(settings.wifiConnectionMode)
-        items.add(SettingItem.SettingEntry("wirelessMethod", R.string.fiorino_wireless_method,
-            getString(when (wirelessMethod) {
-                WirelessMethodPolicy.Method.NATIVE -> R.string.fiorino_wireless_method_native
-                WirelessMethodPolicy.Method.HEADUNIT_SERVER -> R.string.fiorino_wireless_method_server
-                WirelessMethodPolicy.Method.OTHER -> R.string.fiorino_wireless_method_other
-            })) {
-            MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_wireless_method)
-                .setItems(arrayOf(getString(R.string.fiorino_wireless_method_native),
-                    getString(R.string.fiorino_wireless_method_server))) { _, index ->
-                    if (index == 0) settings.configureNativeReceiver() else settings.configureHeadunitServerReceiver()
-                    com.andrerinas.openheadunit.aap.AapService.applyWirelessSettings(this, startWireless = true)
-                    updatePreferences()
-                }.show()
-        })
-        if (wirelessMethod == WirelessMethodPolicy.Method.HEADUNIT_SERVER) {
-            items.add(SettingItem.InfoBanner("headunitServerInfo", R.string.fiorino_headunit_server_steps))
+        var section: SimpleSettingsPolicy.Section? = null
+        for (entry in SimpleSettingsPolicy.entries(DIAGNOSTIC_LOGGING_AVAILABLE)) {
+            if (entry.section != section) {
+                section = entry.section
+                items.add(SettingItem.CategoryHeader("simple-${entry.section.name}", when (entry.section) {
+                    SimpleSettingsPolicy.Section.CONNECTION -> R.string.fiorino_connection_category
+                    SimpleSettingsPolicy.Section.SOUND -> R.string.fiorino_simple_sound_category
+                    SimpleSettingsPolicy.Section.DISPLAY -> R.string.fiorino_simple_display_category
+                    SimpleSettingsPolicy.Section.DIAGNOSTICS -> R.string.fiorino_diagnostics
+                    SimpleSettingsPolicy.Section.MORE -> R.string.fiorino_simple_more_category
+                }))
+            }
+            simpleItem(entry.id, items)
         }
-        items.add(SettingItem.SettingEntry("projectionPhone", R.string.fiorino_select_phone,
-            "Android Auto veya CarPlay • hangi telefona bağlanmak istiyorsun?") {
-            com.andrerinas.openheadunit.fiorino.ProjectionPhonePicker.show(this, explicit = true)
-        })
-        items.add(SettingItem.CategoryHeader("diagnostics", R.string.fiorino_diagnostics))
-        val diagnostics = AutoDiagnostics.state
-        items.add(SettingItem.SettingEntry("diagWrite", R.string.fiorino_diag_write, diagnosticStatus(diagnostics),
-            isEnabled = diagnostics !is AutoDiagnostics.State.Writing) { AutoDiagnostics.forceDump() })
-        items.add(SettingItem.InfoBanner("diagInfo", R.string.fiorino_diag_info))
-        items.add(SettingItem.SettingEntry("advanced", R.string.fiorino_advanced,
-            if (advancedExpanded) "Açık — kapatmak için dokun" else "Kapalı — açmak için dokun") {
-            advancedExpanded = !advancedExpanded
-            updatePreferences()
-        })
-        // Everything that used to be on this screen, unchanged, behind the one entry above.
+        return items
+    }
+
+    private fun simpleItem(id: String, items: MutableList<SettingItem>) {
+        when (id) {
+            SimpleSettingsPolicy.WIRELESS_METHOD -> {
+                val wirelessMethod = WirelessMethodPolicy.current(settings.wifiConnectionMode)
+                items.add(SettingItem.SettingEntry(id, R.string.fiorino_wireless_method,
+                    getString(when (wirelessMethod) {
+                        WirelessMethodPolicy.Method.NATIVE -> R.string.fiorino_wireless_method_native
+                        WirelessMethodPolicy.Method.HEADUNIT_SERVER -> R.string.fiorino_wireless_method_server
+                        WirelessMethodPolicy.Method.OTHER -> R.string.fiorino_wireless_method_other
+                    }), descriptionResId = R.string.fiorino_simple_wireless_method_hint) { pickWirelessMethod() })
+                if (wirelessMethod == WirelessMethodPolicy.Method.HEADUNIT_SERVER) {
+                    items.add(SettingItem.InfoBanner("headunitServerInfo", R.string.fiorino_headunit_server_steps))
+                }
+            }
+            SimpleSettingsPolicy.PROJECTION_PHONE -> items.add(SettingItem.SettingEntry(id,
+                R.string.fiorino_simple_pick_phone, "", descriptionResId = R.string.fiorino_simple_pick_phone_hint) {
+                ProjectionPhonePicker.show(this, explicit = true)
+            })
+            SimpleSettingsPolicy.SPEED_VOLUME -> items.add(SettingItem.ToggleSettingEntry(id,
+                R.string.fiorino_speed_volume, R.string.fiorino_simple_speed_volume_hint,
+                settings.speedVolumeEnabled) { onSpeedVolumeToggled(it) })
+            SimpleSettingsPolicy.SPEECH_DUCKING -> items.add(SettingItem.ToggleSettingEntry(id,
+                R.string.fiorino_ducking, R.string.fiorino_simple_ducking_hint,
+                settings.automaticSpeechDucking) { settings.automaticSpeechDucking = it })
+            SimpleSettingsPolicy.MIC_TEST -> items.add(SettingItem.SettingEntry(id, R.string.fiorino_mic_test,
+                microphoneTestMessage, descriptionResId = R.string.fiorino_simple_mic_test_hint,
+                isEnabled = !testing) { microphoneTest() })
+            SimpleSettingsPolicy.AUTO_QUALITY -> items.add(SettingItem.ToggleSettingEntry(id,
+                R.string.fiorino_auto_quality, R.string.fiorino_quality_description,
+                settings.adaptiveVideoQuality) { settings.adaptiveVideoQuality = it; updatePreferences() })
+            SimpleSettingsPolicy.DENSITY -> items.add(SettingItem.SettingEntry(id, R.string.fiorino_simple_density,
+                if (settings.dpiPixelDensity == 0) "Otomatik" else "${settings.dpiPixelDensity} DPI",
+                descriptionResId = R.string.fiorino_simple_density_hint) { pickDensity() })
+            SimpleSettingsPolicy.DIAG_WRITE -> {
+                val diagnostics = AutoDiagnostics.state
+                items.add(SettingItem.SettingEntry(id, R.string.fiorino_diag_write, diagnosticStatus(diagnostics),
+                    isEnabled = diagnostics !is AutoDiagnostics.State.Writing) { AutoDiagnostics.forceDump() })
+                items.add(SettingItem.InfoBanner("diagInfo", R.string.fiorino_diag_info))
+            }
+            SimpleSettingsPolicy.DIAG_LOGGING -> items.add(SettingItem.ToggleSettingEntry(id,
+                R.string.fiorino_simple_diag_logging, R.string.fiorino_simple_diag_logging_hint,
+                settings.fiorinoDiagnosticLogging) { settings.fiorinoDiagnosticLogging = it })
+            SimpleSettingsPolicy.ALL_SETTINGS -> items.add(SettingItem.SettingEntry(id,
+                R.string.fiorino_all_settings, "", descriptionResId = R.string.fiorino_all_settings_hint) {
+                // SettingsActivity, which started this page for a result, then shows the full list.
+                setResult(RESULT_SHOW_ALL)
+                finish()
+            })
+            else -> throw IllegalStateException("No row for simple settings entry $id")
+        }
+    }
+
+    private fun pickWirelessMethod() {
+        MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_wireless_method)
+            .setItems(arrayOf(getString(R.string.fiorino_wireless_method_native),
+                getString(R.string.fiorino_wireless_method_server))) { _, index ->
+                if (index == 0) settings.configureNativeReceiver() else settings.configureHeadunitServerReceiver()
+                com.andrerinas.openheadunit.aap.AapService.applyWirelessSettings(this, startWireless = true)
+                updatePreferences()
+            }.show()
+    }
+
+    private fun onSpeedVolumeToggled(on: Boolean) {
+        settings.speedVolumeEnabled = on
+        if (on && Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION), 60)
+        }
+    }
+
+    private fun pickDensity() {
+        MaterialAlertDialogBuilder(this).setItems(arrayOf("Otomatik", "Küçük — 140 DPI", "Orta — 160 DPI", "Büyük — 190 DPI", "Çok büyük — 220 DPI", "Dev — 260 DPI", "Özel")) { _, index ->
+            if (index < 6) {
+                settings.dpiPixelDensity = intArrayOf(0, 140, 160, 190, 220, 260)[index]
+                if (index == 5) settings.dpiFloorOverride = true
+                updatePreferences()
+            } else customDpi()
+        }.show()
+    }
+
+    /** Every expert Fiorino setting, as it was before the simple page existed. */
+    private fun advancedItems(): List<SettingItem> {
+        val advanced = mutableListOf<SettingItem>()
         advanced.add(SettingItem.CategoryHeader("advConnection", R.string.fiorino_connection))
         advanced.add(SettingItem.SettingEntry("nativeReceiver", R.string.fiorino_native_setup,
             "Native kablosuz Android Auto, açılışta bağlantı ve yeniden bağlanma") {
@@ -145,14 +216,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             settings.speechMediaPercent = it.toInt()
         })
         advanced.add(SettingItem.ToggleSettingEntry("speedVolume", R.string.fiorino_speed_volume,
-            R.string.fiorino_speed_description, settings.speedVolumeEnabled) {
-            settings.speedVolumeEnabled = it
-            if (it && Build.VERSION.SDK_INT >= 23 &&
-                checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
-                    android.Manifest.permission.ACCESS_COARSE_LOCATION), 60)
-            }
-        })
+            R.string.fiorino_speed_description, settings.speedVolumeEnabled) { onSpeedVolumeToggled(it) })
         val volumeOutput = when (SpeedVolumeController.output) {
             SpeedVolumeController.Output.MICRONTEK -> R.string.fiorino_speed_output_microntek
             SpeedVolumeController.Output.ANDROID -> R.string.fiorino_speed_output_android
@@ -217,13 +281,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         })
         advanced.add(SettingItem.SettingEntry("density", R.string.fiorino_density,
             if (settings.dpiPixelDensity == 0) "Otomatik" else "${settings.dpiPixelDensity} DPI") {
-            MaterialAlertDialogBuilder(this).setItems(arrayOf("Otomatik", "Küçük — 140 DPI", "Orta — 160 DPI", "Büyük — 190 DPI", "Çok büyük — 220 DPI", "Dev — 260 DPI", "Özel")) { _, index ->
-                if (index < 6) {
-                    settings.dpiPixelDensity = intArrayOf(0, 140, 160, 190, 220, 260)[index]
-                    if (index == 5) settings.dpiFloorOverride = true
-                    updatePreferences()
-                } else customDpi()
-            }.show()
+            pickDensity()
         })
         advanced.add(SettingItem.ToggleSettingEntry("densityOverride", R.string.fiorino_density_override,
             R.string.fiorino_density_override_hint, settings.dpiFloorOverride) {
@@ -234,8 +292,16 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         advanced.add(SettingItem.InfoBanner("deviceInfo", R.string.fiorino_device,
             "Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT} • ${Build.MANUFACTURER} ${Build.MODEL}\n" +
                 "${Build.SUPPORTED_ABIS.joinToString()} • USB Host ${pm.hasSystemFeature(PackageManager.FEATURE_USB_HOST)} • Wi-Fi Direct ${pm.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)}"))
-        if (advancedExpanded) items.addAll(advanced)
-        showPreferences(items)
+        return advanced
+    }
+
+    companion object {
+        /** Open the expert list instead of the everyday page. */
+        const val EXTRA_ADVANCED = "fiorino-advanced"
+        /** Result of the simple page when the user asked for the full settings. */
+        const val RESULT_SHOW_ALL = RESULT_FIRST_USER
+        /** The "Teşhis kaydı" row is bound to Settings.fiorinoDiagnosticLogging. */
+        private const val DIAGNOSTIC_LOGGING_AVAILABLE = true
     }
 
     private fun customDpi() {

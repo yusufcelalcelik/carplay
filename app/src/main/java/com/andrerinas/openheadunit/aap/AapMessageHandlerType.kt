@@ -59,6 +59,7 @@ internal class AapMessageHandlerType(
     }
 
     private val dispatchMonitor = TransportDispatchMonitor()
+    private val arrivalMonitor = VideoArrivalMonitor()
 
     override fun onDroppedMediaData(channel: Int) {
         // Reassembly rejection is retired at LAST or a replacement FIRST, synchronously
@@ -81,6 +82,14 @@ internal class AapMessageHandlerType(
                 transport.videoQueueDepth(), transport.videoShedCount()
             )
                 ?.let { AppLog.i("AapTransport: %s", it) }
+            // Same cadence as VideoDecoder's throughput line: how evenly the phone's video arrives
+            // and how deep the video thread's backlog is, which that line cannot see.
+            arrivalMonitor.onMessage(
+                message.channel == Channel.ID_VID &&
+                    AapMessageFraming.completesMediaData(message.type, message.flags.toInt()),
+                finishedMs - dispatchStartMs, finishedMs,
+                transport.videoQueueDepth(), transport.videoShedCount()
+            )?.let { AppLog.i("AapTransport: %s", it) }
         }
     }
 

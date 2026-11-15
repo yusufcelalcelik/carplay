@@ -73,6 +73,7 @@ import com.andrerinas.openheadunit.aap.protocol.proto.MediaPlayback
 import com.andrerinas.openheadunit.decoder.audio.MicRecorder
 import com.andrerinas.openheadunit.connection.AutoConnectHoldPolicy
 import com.andrerinas.openheadunit.connection.CommManager
+import com.andrerinas.openheadunit.connection.projection.ProjectionConnection
 import com.andrerinas.openheadunit.connection.ConnectionArbiter
 import com.andrerinas.openheadunit.connection.ConnectionPriorityPolicy
 import com.andrerinas.openheadunit.connection.ConnectionStage
@@ -2344,6 +2345,13 @@ class AapService : Service() {
             // arbiter. Keep it across failed attempts/errors until a session forms or the user
             // supersedes recovery, even if wireless discovery schedules its own retry meanwhile.
             val owner = commManager.usbRecheckOwner(state) ?: return
+            // A transport write failure or the silence watchdog ends the session as LINK_FAILED
+            // with the accessory still on the bus: arm the USB reset ladder for the reconnect, so
+            // it does not depend on the stale phone failing its handshake in a recognisable way.
+            if (state.endedBy == CommManager.EndCause.LINK_FAILED && state.reachedSsl &&
+                state.transport == ProjectionConnection.Type.USB && UsbDeviceCompat.accessoryOnBus(this)) {
+                usbLauncherManager.noteSessionLostWithPhoneAttached()
+            }
             usbReconnect.schedule(state, USB_RECONNECT_DELAY_MS,
                 ownsCheck = { commManager.ownsUsbRecheck(owner) }) {
                 // Read when it fires: a Save still owed by this end must not meet the open settings screen.

@@ -177,6 +177,52 @@ object WifiP2pOperatingChannelPolicy {
         else -> 5000 + channel * 5
     }
 
+    /** One access point seen by a scan: its centre frequency and signal strength. */
+    data class ApObservation(val frequencyMhz: Int, val rssiDbm: Int)
+
+    /** The non-overlapping 2.4 GHz channels, in the order ties are broken: 6 first. */
+    val CHANNELS_24_GHZ_PREFERENCE = listOf(CHANNEL_24_GHZ, 1, 11)
+
+    /** Channels this many numbers apart or less share spectrum (20 MHz wide, 5 MHz spacing). */
+    private const val OVERLAP_CHANNELS = 4
+
+    /**
+     * The 2.4 GHz channel number of a frequency, or 0 for anything outside channels 1-13
+     * (5 GHz, 6 GHz, channel 14 and nonsense).
+     */
+    fun channel24For(frequencyMhz: Int): Int =
+        if (frequencyMhz in 2412..2472 && (frequencyMhz - 2407) % 5 == 0) (frequencyMhz - 2407) / 5 else 0
+
+    /**
+     * How crowded each of channels 1, 6 and 11 is: for every access point on 2.4 GHz, a weight that
+     * grows with its signal (`rssi + 100`, never below 0, so -40 dBm counts 60 and -95 dBm counts
+     * 5) is added to every candidate channel within [OVERLAP_CHANNELS] channels of it. Lower is
+     * emptier. Access points on other bands do not count.
+     */
+    fun crowding24Ghz(observations: List<ApObservation>): Map<Int, Int> {
+        val scores = CHANNELS_24_GHZ_PREFERENCE.associateWith { 0 }.toMutableMap()
+        for (ap in observations) {
+            val apChannel = channel24For(ap.frequencyMhz)
+            if (apChannel == 0) continue
+            val weight = (ap.rssiDbm + 100).coerceAtLeast(0)
+            for (candidate in CHANNELS_24_GHZ_PREFERENCE) {
+                if (kotlin.math.abs(apChannel - candidate) <= OVERLAP_CHANNELS) {
+                    scores[candidate] = scores.getValue(candidate) + weight
+                }
+            }
+        }
+        return scores
+    }
+
+    /**
+     * The emptiest of 1, 6 and 11 for the 2.4 GHz rung of the ladder. Ties, and a scan that saw
+     * nothing, answer [CHANNEL_24_GHZ]: 6 first, then 1, then 11.
+     */
+    fun leastCrowded24GhzChannel(observations: List<ApObservation>): Int {
+        val scores = crowding24Ghz(observations)
+        return CHANNELS_24_GHZ_PREFERENCE.minByOrNull { scores.getValue(it) } ?: CHANNEL_24_GHZ
+    }
+
     /** A channel the platform will accept. Outside this it rejects the whole request. */
     fun isRequestable(channel: Int): Boolean = channel == CHANNEL_UNRESTRICTED || channel in 1..165
 

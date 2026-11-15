@@ -33,7 +33,11 @@ class AudioMixer(
     private val canRender: () -> Boolean = { true },
     private val onRecoveryActivity: () -> Unit = {},
     private val matchingMode: AudioTimeCorrectionMode = AudioTimeCorrectionMode.OHU,
-    private val speechGain: () -> Float = { 0.4f }
+    private val speechGain: () -> Float = { 0.4f },
+    /** Asked (from the mix thread, so the receiver must hop threads) to rebuild a dead output. */
+    private val onOutputStuck: (String) -> Unit = {},
+    /** AudioManager mode / isMusicActive for the park log lines; may be empty. */
+    private val audioStateProbe: () -> String = { "" }
 ) {
     companion object {
         const val OUTPUT_SAMPLE_RATE = 48000
@@ -91,6 +95,10 @@ class AudioMixer(
     @Volatile private var outputDrainMs = 40L
     @Volatile private var recoveryPending = false
     @Volatile private var outputUnavailableSinceMs = -1L
+    // Writes failing without progress while this mixer could render; cleared by a write that
+    // makes progress and by any loss of render permission (a focus loss is not a dead output).
+    private var stuckSinceMs = -1L // Output-owner thread only.
+    @Volatile private var lastPcmMs = -1L
     private val mixBuffer = IntArray(SHORTS_PER_CYCLE)
     private val mediaBuffer = IntArray(SHORTS_PER_CYCLE)
     private val channelBuffer = ShortArray(SHORTS_PER_CYCLE)
@@ -106,7 +114,7 @@ class AudioMixer(
             val createOutput = { AudioOutputFactory.create(stream, attachHwDspEqualizer, preferAAudio) }
             output = RecoveringPcmOutput(null, createOutput, SystemClock::elapsedRealtime) {
                 recordDiagnostic(SystemClock.elapsedRealtime(), it, warning = true)
-            }
+            }.also { out -> out.diagnostics = audioStateProbe }
             mixThread = Thread({
                 try { mixLoop() }
                 catch (_: InterruptedException) { Thread.currentThread().interrupt() }
@@ -254,6 +262,7 @@ class AudioMixer(
             else state.buffer.write(state.converter.samples, shorts, now)
             state.warmupUntilMs = 0
             hasReceivedAudio.set(true)
+            lastPcmMs = now
             if (feedSignal.availablePermits() == 0) feedSignal.release()
         }
     }
@@ -457,6 +466,7 @@ class AudioMixer(
             channels.values.forEach { retireFailedTimeStretch(it, now) }
             val idle = channels.values.all { it.isIdle() }
             if (!idle && !canRender()) {
+                stuckSinceMs = -1L
                 requestBankedRecovery(device)
                 feedSignal.tryAcquire(10, TimeUnit.MILLISECONDS)
                 continue
@@ -538,8 +548,17 @@ class AudioMixer(
                             TimeUnit.MILLISECONDS)
                         0
                     }
-                    if (written > 0) outputUnavailableSinceMs = -1L
+                    if (written > 0) { outputUnavailableSinceMs = -1L; stuckSinceMs = -1L }
                     if (written == -6 && device.isTerminal) {
+                        val stuckNow = SystemClock.elapsedRealtime()
+                        if (stuckSinceMs < 0) stuckSinceMs = stuckNow
+                        if (PcmOutputRetryPolicy.shouldForceRebuild(stuckNow, stuckSinceMs, lastPcmMs, -1L)) {
+                            val reason = "output parked ${stuckNow - stuckSinceMs}ms while PCM keeps arriving " +
+                                "(last PCM ${stuckNow - lastPcmMs}ms ago) ${audioStateProbe()}"
+                            recordDiagnostic(stuckNow, "forcing output rebuild: $reason", warning = true)
+                            stuckSinceMs = stuckNow // next ask no sooner than the force interval
+                            onOutputStuck(reason)
+                        }
                         replayAnnounced = false
                         if (device.isParked && outputUnavailableSinceMs < 0)
                             outputUnavailableSinceMs = SystemClock.elapsedRealtime()

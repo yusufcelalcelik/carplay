@@ -510,6 +510,15 @@ class UsbLauncherManager(val service: AapService) {
     private var staleSteps = 0
     private var staleLastStepAtMs = 0L
     private var staleGaveUpOn: String? = null
+    // Set when a session ended as a link failure with the phone still attached (a write failure or
+    // the silence watchdog); the next failed handshake then enters the ladder whatever its kind.
+    @Volatile private var lostSessionPending = false
+
+    /** A USB session was lost with the accessory still on the bus; arm recovery for the reconnect. */
+    fun noteSessionLostWithPhoneAttached() {
+        lostSessionPending = true
+        AppLog.i("UsbLauncher: USB session lost with the phone attached; a failed reconnect will run the USB reset ladder")
+    }
 
     /**
      * A USB handshake ended. A failure on a phone still in accessory mode starts the bounded
@@ -523,6 +532,7 @@ class UsbLauncherManager(val service: AapService) {
             staleGaveUpOn = null
             staleSteps = 0
             staleLastStepAtMs = 0L
+            lostSessionPending = false
             ConnectionIssues.clear(service, ConnectionIssue.STALE_USB_ACCESSORY)
             return
         }
@@ -546,7 +556,7 @@ class UsbLauncherManager(val service: AapService) {
             staleSteps = 0
             staleLastStepAtMs = 0L
         }
-        val step = StaleAccessoryRecoveryPolicy.decide(failure, device != null, cancelledByUser, steps)
+        val step = StaleAccessoryRecoveryPolicy.decide(failure, device != null, cancelledByUser, steps, lostSessionPending)
         if (step == StaleAccessoryRecoveryPolicy.Step.GIVE_UP) staleGaveUpOn = device?.deviceName
         val name = device?.let { UsbDeviceCompat(it).uniqueName } ?: "(none)"
         when (step) {
@@ -559,7 +569,8 @@ class UsbLauncherManager(val service: AapService) {
                 }
             }
             StaleAccessoryRecoveryPolicy.Step.GIVE_UP -> {
-                AppLog.i("UsbLauncher: stale accessory $name: recovery used both steps; a replug is needed")
+                AppLog.i("UsbLauncher: stale accessory $name: recovery used both USB resets; a replug is needed")
+                lostSessionPending = false
                 // The 3 s reconnect check fails here again and again; a moved stamp would defeat a dismissal.
                 ConnectionIssues.raiseOnce(service, ConnectionIssue.STALE_USB_ACCESSORY)
             }
@@ -576,7 +587,7 @@ class UsbLauncherManager(val service: AapService) {
                 staleSteps = steps + 1
                 staleLastStepAtMs = now
                 AppLog.i("UsbLauncher: stale accessory $name: handshake failed ($failure), " +
-                    "step $staleSteps of ${StaleAccessoryRecoveryPolicy.MAX_STEPS}: $step")
+                    "step $staleSteps of ${StaleAccessoryRecoveryPolicy.MAX_HARDWARE_STEPS}: $step (afterLinkLoss=$lostSessionPending)")
                 runRecoveryStep(usbManager, device, name, step, outcome.recoveryOwner, failedIdentity)
             }
         }
@@ -602,6 +613,13 @@ class UsbLauncherManager(val service: AapService) {
             currentCoroutineContext().ensureActive()
             if (cancelledByUser || service.isStopping || !commManager.ownsUsbRecheck(recoveryOwner) ||
                 !ConnectionArbiter.holds(recoveryClaim)) return@launchAttempt
+            if (step == StaleAccessoryRecoveryPolicy.Step.USB_RESET && staleSteps > 1) {
+                AppLog.i("UsbLauncher: stale accessory $name: waiting ${StaleAccessoryRecoveryPolicy.RESET_SPACING_MS}ms before the next USB reset")
+                delay(StaleAccessoryRecoveryPolicy.RESET_SPACING_MS)
+                currentCoroutineContext().ensureActive()
+                if (cancelledByUser || service.isStopping || !commManager.ownsUsbRecheck(recoveryOwner) ||
+                    !ConnectionArbiter.holds(recoveryClaim)) return@launchAttempt
+            }
             val busObservation = StaleAccessoryRecoveryPolicy.BusObservation()
             val observationOwner = RecoveryObservation(device.deviceName, device.vendorId, device.productId, busObservation)
             // Arm before the blocking USB request, not after it returns: firmware can

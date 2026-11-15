@@ -40,19 +40,27 @@ class AutoDiagnosticsPolicyTest {
         assertTrue(dump(done = true, attempted = true, forced = true))
     }
 
-    @Test fun `log starts when a drive appears and not on every check`() {
-        assertEquals(LogAction.START, AutoDiagnosticsPolicy.logAction(true, false, false, false, false))
-        // Drive stays in and the user switched the writer off: no restart.
-        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(true, true, false, true, false))
-        // Already running (manual switch): no second start.
-        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(true, false, true, false, true))
+    @Test fun `automatic dump needs the diagnostic setting, a forced one does not`() {
+        assertFalse(AutoDiagnosticsPolicy.shouldDump(true, false, false, false, false, automaticEnabled = false))
+        assertTrue(AutoDiagnosticsPolicy.shouldDump(true, false, false, false, true, automaticEnabled = false))
+        assertTrue(AutoDiagnosticsPolicy.shouldDump(true, false, false, false, false, automaticEnabled = true))
     }
 
-    @Test fun `log stops with the drive only when started automatically and not manual`() {
-        assertEquals(LogAction.STOP, AutoDiagnosticsPolicy.logAction(false, true, true, true, false))
-        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, true, true, true, true))
-        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, true, true, false, false))
-        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, false, false, true, false))
+    @Test fun `log starts whenever enabled and not running, drive or not`() {
+        assertEquals(LogAction.START, AutoDiagnosticsPolicy.logAction(true, false, false, false))
+        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(true, true, true, false))
+        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(true, true, false, true))
+    }
+
+    @Test fun `log never starts automatically when diagnostic logging is off`() {
+        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, false, false, false))
+        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, false, true, false))
+    }
+
+    @Test fun `log stops when turned off only if started automatically and not manual`() {
+        assertEquals(LogAction.STOP, AutoDiagnosticsPolicy.logAction(false, true, true, false))
+        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, true, true, true))
+        assertEquals(LogAction.NONE, AutoDiagnosticsPolicy.logAction(false, true, false, false))
     }
 
     @Test fun `latest done dump ignores unfinished and unrelated folders`() {

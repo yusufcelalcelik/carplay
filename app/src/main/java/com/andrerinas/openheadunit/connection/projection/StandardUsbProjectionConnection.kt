@@ -200,7 +200,9 @@ class StandardUsbProjectionConnection(
     private var consecutiveReadErrors = 0
     private var firstErrorTimeMs = 0L
     private var lastSuccessTimeMs = SystemClock.elapsedRealtime()
-    private val maxErrorDurationBeforeDisconnect = 60_000L  // 60s patience for dongle WiFi recovery
+    // 60s patience for dongle WiFi recovery until the transport marks the session as an
+    // established USB AOA session, then capped (see LinkLivenessPolicy.readErrorPatienceMs).
+    @Volatile var maxErrorDurationBeforeDisconnectMs = 60_000L
     /** Minimum gap (ms) between a successful read and a new error before treating it as a new burst. */
     private val errorBurstResetGapMs = 5_000L
 
@@ -239,11 +241,26 @@ class StandardUsbProjectionConnection(
                 }
 
                 // 2. Internal buffer empty, read new 16KB chunk from USB
+                val readStartedMs = SystemClock.elapsedRealtime()
+                var thrown: String? = null
                 var read = try {
                     connection.bulkTransfer(ep, internalBuffer, internalBuffer.size, timeout)
                 } catch (e: Exception) {
                     AppLog.e("USB Read Error: ${e.message}")
+                    thrown = e.javaClass.simpleName
                     -1
+                }
+                if (read < 0 && (consecutiveReadErrors < 5 || (consecutiveReadErrors + 1) % 10 == 0)) {
+                    // bulkTransfer returns -1 for both a timeout and a real error; a call that ran
+                    // for roughly the whole timeout was a timeout, a quick one was an error.
+                    val tookMs = SystemClock.elapsedRealtime() - readStartedMs
+                    val kind = when {
+                        thrown != null -> "exception($thrown)"
+                        timeout > 0 && tookMs >= timeout - 50 -> "timeout"
+                        else -> "error"
+                    }
+                    AppLog.w("USB bulk read failed after ${tookMs}ms of ${timeout}ms: looks like $kind " +
+                        "(consecutive=${consecutiveReadErrors + 1})")
                 }
                 if (UsbReadFaultPolicy.shouldFault(readFaultArmed(), read)) {
                     disarmReadFault()
@@ -262,7 +279,7 @@ class StandardUsbProjectionConnection(
                         }
                     }
                     val errorDurationMs = SystemClock.elapsedRealtime() - firstErrorTimeMs
-                    if (errorDurationMs > maxErrorDurationBeforeDisconnect) {
+                    if (errorDurationMs > maxErrorDurationBeforeDisconnectMs) {
                         AppLog.e("USB read errors persisting for ${errorDurationMs / 1000}s — disconnecting")
                         disconnect()
                         return -1

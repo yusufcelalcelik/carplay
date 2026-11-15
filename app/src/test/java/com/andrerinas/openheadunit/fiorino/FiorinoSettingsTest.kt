@@ -23,7 +23,7 @@ class FiorinoSettingsTest {
         assertEquals(30, settings.fpsLimit)
         assertTrue(settings.automaticSpeechDucking)
         assertTrue(settings.automaticMicrophone)
-        assertTrue(settings.adaptiveVideoQuality)
+        assertFalse(settings.adaptiveVideoQuality)
         assertTrue(settings.autoStartOnBoot)
         assertTrue(settings.autoStartOnScreenOn)
         settings.speechMediaPercent = 55
@@ -130,4 +130,39 @@ class FiorinoSettingsTest {
         }
     }
 
+    @Test fun `an install that got the old defaults has promotion switched off once`() {
+        val prefs = context.getSharedPreferences(Settings.PREFS_NAME, 0)
+        prefs.edit().putBoolean("fiorino-defaults-v1", true).putBoolean("fiorino-adaptive-video", true).commit()
+        val settings = Settings(context)
+        settings.applyFiorinoDefaults()
+        assertFalse(settings.adaptiveVideoQuality)
+        // Once: a later explicit choice survives the next start.
+        settings.adaptiveVideoQuality = true
+        Settings(context).applyFiorinoDefaults()
+        assertTrue(Settings(context).adaptiveVideoQuality)
+    }
+
+    @Test fun `an explicit choice made before the migration is kept`() {
+        val prefs = context.getSharedPreferences(Settings.PREFS_NAME, 0)
+        prefs.edit().putBoolean("fiorino-defaults-v1", true).commit()
+        val settings = Settings(context)
+        settings.adaptiveVideoQuality = true   // leaves the user-set marker
+        settings.applyFiorinoDefaults()
+        assertTrue(settings.adaptiveVideoQuality)
+    }
+
+    @Test fun `diagnostic logging defaults to the build type and can be switched`() {
+        val settings = Settings(context)
+        assertEquals(com.andrerinas.openheadunit.BuildConfig.DEBUG, settings.fiorinoDiagnosticLogging)
+        settings.fiorinoDiagnosticLogging = !com.andrerinas.openheadunit.BuildConfig.DEBUG
+        assertEquals(!com.andrerinas.openheadunit.BuildConfig.DEBUG, Settings(context).fiorinoDiagnosticLogging)
+    }
+
+    @Test fun `a saved view mode always wins over the device default`() {
+        val settings = Settings(context)
+        assertTrue(settings.viewModeIsDefault)
+        settings.viewMode = Settings.ViewMode.GLES
+        assertFalse(settings.viewModeIsDefault)
+        assertEquals(Settings.ViewMode.GLES, Settings(context).viewMode)
+    }
 }

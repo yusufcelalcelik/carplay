@@ -27,7 +27,11 @@ class AudioDecoder {
         val registered: (Int, Any) -> Unit = { _, _ -> },
         val retired: (Int, Any) -> Unit = { _, _ -> },
         val canRender: () -> Boolean = { true },
-        val onSessionClosed: () -> Unit = {}
+        val onSessionClosed: () -> Unit = {},
+        /** A channel's output has been dead too long while PCM arrives; (channel, reason). */
+        val outputStuck: (Int, String) -> Unit = { _, _ -> },
+        /** AudioManager mode / isMusicActive for diagnostics. */
+        val audioState: () -> String = { "" }
     )
     class PlaybackSession internal constructor(internal val callbacks: PlaybackCallbacks) {
         internal var closed = false // Accessed only under the decoder lock.
@@ -103,6 +107,17 @@ class AudioDecoder {
         tracks.forEach { it.pauseForIdle() }
     }
 
+    /**
+     * Discard a channel's output so the next DATA rebuilds it (see AapAudio.decode, which starts a
+     * track when [getTrack] finds none). A shared mixer serves every channel, so it is dropped
+     * with all of them; per-channel mixers only lose this channel. Returns false if [session] is stale.
+     */
+    @Synchronized fun rebuildOutput(chan: Int, session: PlaybackSession = activeSession): Boolean {
+        if (!accepts(session)) return false
+        if (mixer != null) stopTracks() else audioTracks.remove(chan)?.stopPlayback()
+        return true
+    }
+
     @Synchronized fun stop(chan: Int, session: PlaybackSession = activeSession) {
         if (!accepts(session)) return
         audioTracks.remove(chan)?.stopPlayback()
@@ -159,7 +174,9 @@ class AudioDecoder {
             if (useSharedMixer && mixer == null) {
                 mixer = AudioMixer(stream, attachHwDspEqualizer, preferAAudio = preferAAudio,
                     keepOutputActive = staticAudioFocus, duckMediaForSpeech = true, canRender = callbacks.canRender,
-                    matchingMode = matchingMode, speechGain = speechGain)
+                    matchingMode = matchingMode, speechGain = speechGain,
+                    onOutputStuck = { reason -> callbacks.outputStuck(channel, reason) },
+                    audioStateProbe = callbacks.audioState)
                     .also { it.start() }
                 createdSharedMixer = true
                 AppLog.i("AudioDecoder: Created shared AudioMixer on channel $channel")
@@ -168,7 +185,9 @@ class AudioDecoder {
             sinkMixer = if (useSharedMixer) checkNotNull(mixer) else {
                 AudioMixer(stream, attachHwDspEqualizer, audioLatencyMultiplier, preferAAudio,
                     canRender = callbacks.canRender,
-                    onRecoveryActivity = { callbacks.activity(channel, owner) }, matchingMode = matchingMode).also { it.start() }
+                    onRecoveryActivity = { callbacks.activity(channel, owner) }, matchingMode = matchingMode,
+                    onOutputStuck = { reason -> callbacks.outputStuck(channel, reason) },
+                    audioStateProbe = callbacks.audioState).also { it.start() }
             }
             val track = AudioTrackWrapper(
                 sampleRateInHz = sampleRate,

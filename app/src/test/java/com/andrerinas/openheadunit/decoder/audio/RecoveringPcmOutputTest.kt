@@ -86,10 +86,14 @@ class RecoveringPcmOutputTest {
         }
         repeat(3) { output.write(pcm, 0, pcm.size); now += 250 }
         val exhausted = opens
-        now += 1_000_000
+        // The fast tiers are spent; the output now waits 8 s between automatic retries instead
+        // of parking until a Start (which never comes during continuous music).
+        now += 7_000
         repeat(100) { assertEquals(-6, output.write(pcm, 0, pcm.size)) }
         assertEquals(exhausted, opens)
         assertTrue(output.isParked)
+        now += 1_001
+        assertTrue("slow retry must come without a Start", output.retryReady)
         output.preparePlayback()
         repeat(3) { output.write(pcm, 0, pcm.size); now += 250 }
         assertEquals(exhausted + 3, opens)
@@ -111,11 +115,13 @@ class RecoveringPcmOutputTest {
             output.write(pcm, 0, pcm.size)
             now += 10
         }
-        assertEquals(3, retryEdges)
+        // Three fast tiers, then one slow retry per 8 s over the remaining ~100 s: bounded, never
+        // a tight loop, and never silent forever.
+        assertTrue("retryEdges=$retryEdges", retryEdges in 4..20)
         assertTrue(output.isParked)
         // A Start during a retry round may be consumed by that round's next open.
         assertTrue("explicit Starts must still retry: opens=$opens", opens >= 12 + 3)
-        assertTrue("opens=$opens", opens <= (12 + 3) * 3)
+        assertTrue("opens=$opens", opens <= (12 + 18) * 3)
     }
 
     @Test fun `one second of successful writes between faults cannot rearm retries`() {
@@ -136,9 +142,10 @@ class RecoveringPcmOutputTest {
             output.write(pcm, 0, pcm.size)
             now += 10
         }
-        assertEquals(3, retryEdges)
-        assertTrue(output.isParked)
-        assertEquals(11, opens)
+        // 1 s of success between each fault does not renew the fast tiers; after them the output
+        // retries slowly (8 s) rather than staying parked, so the edge count is bounded, not 3.
+        assertTrue("retryEdges=$retryEdges", retryEdges in 3..20)
+        assertTrue("opens=$opens", opens in 11..60)
     }
 
     @Test fun `sustained playback renews the watchdog between isolated failures`() {

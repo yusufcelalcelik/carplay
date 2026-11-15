@@ -31,6 +31,7 @@ import com.andrerinas.openheadunit.utils.LegacyOptimizer
 import com.andrerinas.openheadunit.connection.projection.ProjectionConnection
 import com.andrerinas.openheadunit.connection.projection.AbstractUsbProjectionConnection
 import com.andrerinas.openheadunit.connection.projection.SocketProjectionConnection
+import com.andrerinas.openheadunit.connection.projection.StandardUsbProjectionConnection
 import com.andrerinas.openheadunit.contract.ProjectionActivityRequest
 import com.andrerinas.openheadunit.decoder.audio.AudioDecoder
 import com.andrerinas.openheadunit.decoder.audio.AudioDiagnostics
@@ -89,15 +90,24 @@ class AapTransport(
     private val tlsWriter = AapTlsWriter(ssl, ::writeTlsFrame)
 
     private fun writeTlsFrame(bytes: ByteArray, size: Int): Int {
+        val conn = connection
+        val isUsb = conn?.type == ProjectionConnection.Type.USB
+        val startedNs = System.nanoTime() // not SystemClock: this runs in JVM unit tests
         val sent = try {
-            connection?.sendBlocking(bytes, size, 250) ?: -1
+            conn?.sendBlocking(bytes, size, LinkLivenessPolicy.writeTimeoutMs(isUsb)) ?: -1
         } catch (e: Exception) {
             AppLog.w("AapTransport: send incomplete (ret=-1 of $size): ${e.javaClass.simpleName}: ${e.message}")
             return -1
         }
         // Both application and TLS-only control frames use this wire boundary. Report actual
         // ciphertext bytes here; the plaintext message length cannot describe a short write.
-        if (sent != size) AppLog.w("AapTransport: send incomplete (ret=$sent of $size)")
+        if (sent != size) {
+            val maxPacket = (conn as? AbstractUsbProjectionConnection)?.outMaxPacketSize ?: -1
+            val channel = if (size > 0) bytes[0].toInt() and 0xff else -1
+            AppLog.w("AapTransport: send incomplete (ret=$sent of $size) after ${(System.nanoTime() - startedNs) / 1_000_000}ms " +
+                "timeout=${LinkLivenessPolicy.writeTimeoutMs(isUsb)}ms maxPacket=$maxPacket channel=$channel " +
+                "thread=${Thread.currentThread().name} connected=${conn?.isConnected}")
+        }
         return sent
     }
 
@@ -271,6 +281,45 @@ class AapTransport(
      * [lastMessageReceivedMs], because "the phone said something" is exactly the event it measures.
      */
     private val linkGapMonitor = LinkGapMonitor()
+
+    /**
+     * Monotonic time at which the read loop started, or 0 before. The silence watchdog measures
+     * from here until the first inbound message, so a link that never speaks is caught too.
+     */
+    @Volatile private var establishedAtMs = 0L
+    private var lastSilenceLogMs = 0L // send thread only
+
+    /**
+     * Liveness watchdog for the wired path, run once a second on the send thread.
+     *
+     * A USB bulk read that times out is treated as "carry on" and the phone pings about once a
+     * second, so ten seconds with not one inbound message is a dead link, not a quiet screen. It
+     * is ended as an unclean quit (a link failure), which lets the USB recovery ladder run while
+     * the phone is still attached. Wi-Fi is untouched. The gap line is allocation-free until the
+     * gap exceeds [LinkLivenessPolicy.GAP_LOG_THRESHOLD_MS].
+     */
+    private val silenceWatchdogRunnable = object : Runnable {
+        override fun run() {
+            val conn = connection
+            if (closing || conn == null || conn.type != ProjectionConnection.Type.USB) return
+            val now = SystemClock.elapsedRealtime()
+            val last = lastMessageReceivedMs
+            val since = establishedAtMs
+            if (LinkLivenessPolicy.shouldLogGap(now, last, since, lastSilenceLogMs)) {
+                lastSilenceLogMs = now
+                AppLog.w("AapTransport: no inbound message for ${LinkLivenessPolicy.silenceMs(now, last, since)}ms " +
+                    "(connected=${conn.isConnected} tlsReady=${tlsWriter.isReady} closing=$closing " +
+                    "everReceived=${last != 0L})")
+            }
+            if (LinkLivenessPolicy.isSilent(now, last, since)) {
+                AppLog.e("AapTransport: USB link silent for ${LinkLivenessPolicy.silenceMs(now, last, since)}ms " +
+                    "(limit ${LinkLivenessPolicy.SILENCE_LIMIT_MS}ms); ending the session as a link failure")
+                quit()
+                return
+            }
+            sendHandler?.postDelayed(this, LinkLivenessPolicy.TICK_MS)
+        }
+    }
 
     /**
      * The same measurement again, per media channel.
@@ -815,6 +864,8 @@ class AapTransport(
     /** Observations belong to the new link and are reset before workers can report traffic. */
     private fun resetSessionObservations() {
         lastMessageReceivedMs = 0L
+        establishedAtMs = 0L
+        lastSilenceLogMs = 0L
         linkGapMonitor.reset()
         videoGapMonitor.reset()
         audioGapMonitor.reset()
@@ -846,6 +897,7 @@ class AapTransport(
             cleanupStep("microphone") { retireMicrophone() }
             sendHandler?.removeCallbacks(focusCycleGainRunnable)
             sendHandler?.removeCallbacks(unrepairedCheckRunnable)
+            sendHandler?.removeCallbacks(silenceWatchdogRunnable)
             pollThread?.quit()
             sendThread?.quit()
             videoThread?.quit()
@@ -926,7 +978,7 @@ class AapTransport(
      * **The media ack goes out from the video thread, after the decode.** Acking on receipt let the
      * backlog climb 918, 1803, 2732, 3671, 4666, 5602 over six windows at 64 KiB a message and never
      * recover. Acking behind the work costs the read thread nothing. It does not hold the queue to
-     * the window we announce, though: with the feed held, a phone told `max_unacked=12` ran the
+     * the window we announce, though: with the feed held, a phone told `max_unacked=12` (the old wireless window) ran the
      * backlog to 256, so [VIDEO_BACKLOG_LIMIT] is the real ceiling.
      */
     internal fun dispatchVideo(message: AapMessage): Boolean {
@@ -1085,6 +1137,21 @@ class AapTransport(
             nightOverlayState
         )
         pollHandler?.sendEmptyMessage(MSG_POLL)
+        armSilenceWatchdog(connection!!)
+    }
+
+    /**
+     * Start the wired-link liveness watchdog and cap read-error patience. The code cannot tell a
+     * direct phone from a Wi-Fi dongle (both enumerate as accessory 0x18D1), so this applies to
+     * every established USB AOA session.
+     */
+    private fun armSilenceWatchdog(connection: ProjectionConnection) {
+        if (connection.type != ProjectionConnection.Type.USB) return
+        establishedAtMs = SystemClock.elapsedRealtime()
+        lastSilenceLogMs = 0L
+        (connection as? StandardUsbProjectionConnection)?.maxErrorDurationBeforeDisconnectMs =
+            LinkLivenessPolicy.readErrorPatienceMs(watchdogApplies = true)
+        sendHandler?.postDelayed(silenceWatchdogRunnable, LinkLivenessPolicy.TICK_MS)
     }
 
     private fun handshake(connection: ProjectionConnection): Boolean {
@@ -1464,7 +1531,7 @@ class AapTransport(
         /**
          * Messages the video thread may be behind before the transport sheds.
          *
-         * The real ceiling, not a backstop: we announce 12 messages on wireless and 16 on USB, and a
+         * The real ceiling, not a backstop: we announce 6 messages on wireless and 8 on USB (12 and 16 when this was measured), and a
          * phone held at 200ms a frame reached 256 in under three minutes, 21x the window. Sized so
          * the worst case is about 16 MB of copies rather than the 350 MB a run with no ceiling
          * reached. Only that artificial hold has reached it; the same route off it sits at 2 to 5.

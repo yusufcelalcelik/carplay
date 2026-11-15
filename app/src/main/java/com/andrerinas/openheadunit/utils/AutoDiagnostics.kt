@@ -15,10 +15,12 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Zero-touch diagnostics for units with no adb. While a removable drive is plugged in this
- * writes the app log to it ([UsbLogWriter]) and, once, a firmware Bluetooth dump
- * ([FirmwareBtDump]). The drive is looked for at start and every 5 seconds, and at once when the
- * system says a volume was mounted.
+ * Zero-touch diagnostics for units with no adb. With [Settings.fiorinoDiagnosticLogging] on, the
+ * app log is written continuously: to internal storage while no drive is present, and once a
+ * removable drive is plugged in the stored files are copied to it and the log continues there
+ * ([UsbLogWriter]); a firmware Bluetooth dump ([FirmwareBtDump]) is written once as well. The
+ * drive is looked for at start and every 5 seconds, and at once when the system says a volume was
+ * mounted. With the setting off nothing is written automatically; [forceDump] still works.
  *
  * All file I/O runs on background threads; listeners are called on the main thread. Holds only
  * the application context.
@@ -52,6 +54,7 @@ object AutoDiagnostics {
     private var previouslyPresent = false
     private var currentRoot: String? = null
     private var logStartedAutomatically = false
+    private var handoverShowing = false
     private val attemptedRoots = HashSet<String>()
 
     val state: State get() = synchronized(lock) { current }
@@ -72,6 +75,7 @@ object AutoDiagnostics {
             }
         }
         val exec = executor ?: return
+        UsbLogWriter.handoverListener = handoverListener
         exec.scheduleWithFixedDelay({ safeTick(forced = false) }, 0, POLL_SECONDS, TimeUnit.SECONDS)
         try {
             val receiver = object : BroadcastReceiver() {
@@ -125,6 +129,25 @@ object AutoDiagnostics {
         notifyListeners()
     }
 
+    /** Progress of the internal-to-drive log copy, shown through the same state as the dump. */
+    private val handoverListener = object : UsbLogWriter.HandoverListener {
+        override fun onProgress(text: String) {
+            val show = synchronized(lock) { (dumpThread == null).also { if (it) handoverShowing = true } }
+            if (show) setState(State.Writing(text))
+        }
+        override fun onDone(folderPath: String) {
+            val show = synchronized(lock) { dumpThread == null && handoverShowing.also { handoverShowing = false } }
+            if (show) setState(State.Done(folderPath))
+        }
+        override fun onAborted() {
+            val reset = synchronized(lock) { dumpThread == null && handoverShowing.also { handoverShowing = false } }
+            if (reset) setState(State.Idle)
+        }
+    }
+
+    private fun diagnosticLoggingEnabled(context: Context): Boolean =
+        try { Settings(context).fiorinoDiagnosticLogging } catch (_: Exception) { false }
+
     private fun safeTick(forced: Boolean) {
         try {
             tick(forced)
@@ -160,12 +183,13 @@ object AutoDiagnostics {
             if (s is State.Done || s is State.Failed) setState(State.Idle)
         }
 
-        handleLog(context, present, wasPresent && !rootChanged)
+        handleLog(context)
 
         if (root == null) {
             if (forced) setState(State.Failed(context.getString(R.string.fiorino_diag_no_drive)))
             return
         }
+        val automatic = diagnosticLoggingEnabled(context)
         val logsDir = File(root, FirmwareBtDump.LOG_DIR)
         val done = AutoDiagnosticsPolicy.latestDoneDump(logsDir)
         val shouldDump = synchronized(lock) {
@@ -174,7 +198,8 @@ object AutoDiagnostics {
                 doneMarkerCurrent = AutoDiagnosticsPolicy.isCurrent(done?.let { AutoDiagnosticsPolicy.doneVersion(it) }),
                 attemptedThisProcess = rootPath in attemptedRoots,
                 running = dumpThread != null,
-                forced = forced
+                forced = forced,
+                automaticEnabled = automatic
             )
         }
         if (shouldDump) {
@@ -185,12 +210,13 @@ object AutoDiagnostics {
         }
     }
 
-    private fun handleLog(context: Context, present: Boolean, wasPresent: Boolean) {
+    private fun handleLog(context: Context) {
+        val enabled = diagnosticLoggingEnabled(context)
+        UsbLogWriter.internalLogging = enabled
         val manual = try { Settings(context).fiorinoUsbLog } catch (_: Exception) { false }
         val action = synchronized(lock) {
             AutoDiagnosticsPolicy.logAction(
-                drivePresent = present,
-                previouslyPresent = wasPresent,
+                autoEnabled = enabled,
                 writerRunning = UsbLogWriter.running,
                 startedAutomatically = logStartedAutomatically,
                 manualSwitchOn = manual

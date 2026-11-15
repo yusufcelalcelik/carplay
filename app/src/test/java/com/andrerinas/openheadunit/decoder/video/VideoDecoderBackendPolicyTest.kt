@@ -18,8 +18,8 @@ class VideoDecoderBackendPolicyTest {
                             forceSoftware && source == SoftwareVideoDecoder.BUNDLED_FFMPEG && available,
                             bundled,
                         )
-                        assertEquals(if (bundled) 6 else 12, VideoDecoderBackendPolicy.videoAckWindow(true, bundled))
-                        assertEquals(if (bundled) 8 else 16, VideoDecoderBackendPolicy.videoAckWindow(false, bundled))
+                        assertEquals(6, VideoDecoderBackendPolicy.videoAckWindow(true, bundled))
+                        assertEquals(8, VideoDecoderBackendPolicy.videoAckWindow(false, bundled))
                     }
                 }
             }

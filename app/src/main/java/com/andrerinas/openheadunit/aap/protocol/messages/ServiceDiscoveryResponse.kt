@@ -26,6 +26,10 @@ internal class ServiceDiscoveryResponse(context: Context, audioConfig: AudioSess
     : AapMessage(Channel.ID_CTR, Control.ControlMsgType.MESSAGE_SERVICE_DISCOVERY_RESPONSE_VALUE, makeProto(context, audioConfig, transport)) {
 
     companion object {
+        /** Whether the last discovery response announced AAC for the audio sinks; read by the session profile log line. */
+        @Volatile
+        var lastAnnouncedAac: Boolean = false
+
         private fun makeProto(context: Context, audioConfig: AudioSessionConfig, transport: AapTransport): Message {
             val settings = App.provide(context).settings
             val geometry = HeadUnitScreenConfig.announceGeometry(transport, context, context.resources.displayMetrics, settings)
@@ -173,7 +177,9 @@ internal class ServiceDiscoveryResponse(context: Context, audioConfig: AudioSess
 
             services.add(input)
 
-            val audioType = if (announcesAac(context, settings, audioConfig.aac)) Media.MediaCodecType.MEDIA_CODEC_AUDIO_AAC_LC else Media.MediaCodecType.MEDIA_CODEC_AUDIO_PCM
+            val announcedAac = announcesAac(context, settings, audioConfig.aac)
+            lastAnnouncedAac = announcedAac
+            val audioType = if (announcedAac) Media.MediaCodecType.MEDIA_CODEC_AUDIO_AAC_LC else Media.MediaCodecType.MEDIA_CODEC_AUDIO_PCM
 
             // Always add Audio2 (System Sounds) to keep connection alive
             val audio2 = Control.Service.newBuilder().also { service ->

@@ -17,6 +17,9 @@ internal class RecoveringPcmOutput(
     private var started = false
     @Volatile private var retryAtMs = 0L
     private var cooldowns = 0
+    private var parkedSinceMs = -1L
+    /** Extra state for the park log line (audio mode, music active); empty when unavailable. */
+    @Volatile var diagnostics: () -> String = { "" }
     private var stableSamples = 0L
     private var stableActiveMs = 0L
     private var lastProgressMs = -1L
@@ -104,6 +107,7 @@ internal class RecoveringPcmOutput(
             // renews reopen attempts and cooldowns; a one-second success/failure loop must
             // not keep reacquiring focus and interrupting the car radio indefinitely.
             watchdog.onProgress(0)
+            parkedSinceMs = -1L
             noteProgress(progress)
             if (result >= 0) return if (prefix) 0 else result
         }
@@ -160,15 +164,23 @@ internal class RecoveringPcmOutput(
         // A route may recover without a phone-side Start. Bound each burst of reopen attempts,
         // then allow three automatic bursts after 1s, 2s and 5s. A permanently broken route
         // must not repeatedly interrupt the car radio by reacquiring focus forever. Retain
-        // pending PCM after that budget. Start permits another bounded attempt, while
-        // only ten seconds of successful active output renews automatic retries.
+        // pending PCM after that budget. After the three bursts the output keeps retrying slowly
+        // (PcmOutputRetryPolicy.EXHAUSTED_RETRY_MS) rather than parking until a Start that never
+        // comes during continuous music; the slow cadence is what keeps it from interrupting the
+        // car radio in a tight loop. Only ten seconds of successful active output renews the
+        // fast tiers.
         clearProgress()
-        val delayMs = when (cooldowns) { 0 -> 1000L; 1 -> 2000L; 2 -> 5000L; else -> null }
+        val now = nowMs()
+        val tier = PcmOutputRetryPolicy.tier(cooldowns)
+        val delayMs = PcmOutputRetryPolicy.retryDelayMs(cooldowns)
         cooldowns = (cooldowns + 1).coerceAtMost(3)
-        retryAtMs = if (delayMs == null) Long.MAX_VALUE else nowMs() + delayMs
+        if (parkedSinceMs < 0) parkedSinceMs = now
+        retryAtMs = now + delayMs
         terminal = true
-        report(if (delayMs == null) "$name automatic recovery exhausted; retaining PCM until Start"
-            else "$name recovery paused; retaining PCM and retrying in ${delayMs}ms")
+        val extra = try { diagnostics() } catch (_: Exception) { "" }
+        report("$name recovery paused tier=$tier parkedFor=${now - parkedSinceMs}ms; retaining PCM and retrying in ${delayMs}ms" +
+            (if (tier > 3) " (automatic fast tiers exhausted, slow retry)" else "") +
+            (if (extra.isNotEmpty()) " $extra" else ""))
     }
 
     private fun retireForRecovery() {

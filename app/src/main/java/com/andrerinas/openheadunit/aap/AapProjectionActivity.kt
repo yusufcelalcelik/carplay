@@ -61,6 +61,7 @@ import com.andrerinas.openheadunit.view.GlProjectionView
 import com.andrerinas.openheadunit.view.ProjectionView
 import com.andrerinas.openheadunit.view.TextureProjectionView
 import com.andrerinas.openheadunit.utils.Settings
+import com.andrerinas.openheadunit.utils.ViewModeDefaultPolicy
 import com.andrerinas.openheadunit.utils.ToastUtils
 import com.andrerinas.openheadunit.view.OverlayTouchView
 import com.andrerinas.openheadunit.view.PerformanceOverlay
@@ -831,6 +832,27 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         val now = SystemClock.elapsedRealtime()
         if (now - input > rendererConfirmPhoneAliveMs) return
         if (projectionStartMs == 0L || now - projectionStartMs < rendererConfirmNoFrameMs) return
+        // A SurfaceView nobody chose (the RK30/RK31 default) that has rendered nothing while the
+        // phone streams: give it up for TextureView for good instead of asking. See ViewModeDefaultPolicy.
+        val mode = forcedViewModeOverride ?: settings.viewMode
+        if (ViewModeDefaultPolicy.shouldFallBackToTexture(
+                mode, forcedViewModeOverride == null && settings.viewModeIsDefault,
+                phoneStreaming = true, anyFrameRendered = false,
+                sinceViewBuiltMs = now - projectionStartMs
+            )
+        ) {
+            AppLog.w(
+                "AapProjectionActivity: SurfaceView is this unit's default (SoC=${Build.HARDWARE}/${Build.BOARD}, " +
+                    "API=${Build.VERSION.SDK_INT}) but no frame was rendered ${now - projectionStartMs}ms into a " +
+                    "streaming session, so the view mode is now saved as TextureView."
+            )
+            settings.viewMode = Settings.ViewMode.TEXTURE
+            settings.commit()
+            displayStallRecoveries = 0
+            lastDisplayStallRecoveryMs = 0L
+            recreateProjectionView()
+            return
+        }
         showRendererConfirmBanner("the phone is streaming and nothing has drawn")
     }
 
@@ -1331,6 +1353,15 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
                 // (issue #767). If they don't, the auto-offer above still catches a broken renderer.
                 if (settings.pendingRendererConfirm && !rendererConfirmResolved) {
                     showRendererConfirmBanner("the setup wizard changed the renderer")
+                }
+                // SurfaceView became this unit's default without anyone choosing it, and a black
+                // SurfaceView with a rendering decoder cannot be detected: ask once.
+                if (!settings.surfaceDefaultConfirmOffered && !rendererConfirmResolved &&
+                    forcedViewModeOverride == null && settings.viewModeIsDefault &&
+                    settings.viewMode == Settings.ViewMode.SURFACE
+                ) {
+                    settings.surfaceDefaultConfirmOffered = true
+                    showRendererConfirmBanner("SurfaceView is this unit's untested default; asking once")
                 }
 
                 // Show one-time gesture hint

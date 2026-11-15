@@ -63,11 +63,24 @@ class Settings(private val context: Context) {
                 .putString("video-codec", "H.264").putString("app-language", "tr")
                 .putBoolean("static-audio-focus", false)
                 .putBoolean("fiorino-auto-duck", true).putInt("fiorino-duck-percent", 30)
-                .putBoolean("fiorino-auto-mic", true).putBoolean("fiorino-adaptive-video", true)
+                .putBoolean("fiorino-auto-mic", true)
+                // The panel is 1024x600: promoting 480p to 720p after healthy sessions only adds
+                // bytes the link and the decoder must carry. Off unless the user turns it on.
+                .putBoolean("fiorino-adaptive-video", false)
+                .putBoolean("fiorino-defaults-v2", true)
                 .putInt("wifi-connection-mode", 3)
                 .putBoolean("raise-projection-during-call", true).apply()
             autoStartOnBoot = true
             autoStartOnScreenOn = true
+        }
+        // v2: installs that got the v1 defaults had automatic promotion switched on. Turn it off
+        // once, unless the user has set the option themselves since (setter leaves the marker).
+        if (!prefs.getBoolean("fiorino-defaults-v2", false)) {
+            val edit = prefs.edit().putBoolean("fiorino-defaults-v2", true)
+            if (!prefs.getBoolean(KEY_ADAPTIVE_VIDEO_USER_SET, false)) {
+                edit.putBoolean("fiorino-adaptive-video", false)
+            }
+            edit.apply()
         }
     }
 
@@ -141,6 +154,15 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("fiorino-usb-log", false)
         set(value) { prefs.edit().putBoolean("fiorino-usb-log", value).apply() }
 
+    /**
+     * Keeps the app log on internal storage while no flash drive is plugged in and hands it to the
+     * drive when one is, and writes the automatic firmware dump. On by default in debug builds,
+     * off in release builds. A manual dump from the settings screen works either way.
+     */
+    var fiorinoDiagnosticLogging: Boolean
+        get() = prefs.getBoolean("fiorino-diagnostic-logging", com.andrerinas.openheadunit.BuildConfig.DEBUG)
+        set(value) { prefs.edit().putBoolean("fiorino-diagnostic-logging", value).apply() }
+
     /** What was last observed of this unit's Android Bluetooth; a BluetoothCapabilityPolicy.Verdict name. */
     var bluetoothVerdict: String?
         get() = prefs.getString("bluetooth-verdict", null)
@@ -155,9 +177,13 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("fiorino-data-only-bluetooth", false)
         set(value) { prefs.edit().putBoolean("fiorino-data-only-bluetooth", value).apply() }
 
+    /** Automatic resolution promotion after healthy wireless sessions ([com.andrerinas.openheadunit.fiorino.AdaptiveVideoPolicy]). */
     var adaptiveVideoQuality: Boolean
         get() = prefs.getBoolean("fiorino-adaptive-video", false)
-        set(value) { prefs.edit().putBoolean("fiorino-adaptive-video", value).apply() }
+        set(value) {
+            // The marker records that this value is a choice, so the defaults migration spares it.
+            prefs.edit().putBoolean("fiorino-adaptive-video", value).putBoolean(KEY_ADAPTIVE_VIDEO_USER_SET, true).apply()
+        }
 
     var healthyVideoSessions: Int
         get() = prefs.getInt("fiorino-healthy-video", 0)
@@ -509,13 +535,31 @@ class Settings(private val context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_ALLOW_EXTERNAL_CONFIGURATION, value).apply()
 
     var viewMode: ViewMode
-        get() {
-            val value = prefs.getInt("view-mode", 1)
-            return ViewMode.fromInt(value)!!
-        }
+        get() = ViewModeDefaultPolicy.resolve(
+            stored = if (prefs.contains("view-mode")) prefs.getInt("view-mode", 1) else null,
+            surfaceDefaultEnabled = autoSurfaceViewDefault,
+            hardware = Build.HARDWARE, board = Build.BOARD, sdkInt = Build.VERSION.SDK_INT
+        )
         set(viewMode) {
             prefs.edit().putInt("view-mode", viewMode.value).apply()
         }
+
+    /** True while no view mode was ever saved, so [viewMode] is the device-class default. */
+    val viewModeIsDefault: Boolean get() = !prefs.contains("view-mode")
+
+    /**
+     * Lets RK30/RK31-class units on Android 7.1 and older default to SurfaceView
+     * ([ViewModeDefaultPolicy]). Off gives them TextureView like every other unit. Never touches a
+     * saved view mode.
+     */
+    var autoSurfaceViewDefault: Boolean
+        get() = prefs.getBoolean("auto-surface-view-default", true)
+        set(value) { prefs.edit().putBoolean("auto-surface-view-default", value).apply() }
+
+    /** The one-time "do you see the screen?" bar for a SurfaceView default has been shown. */
+    var surfaceDefaultConfirmOffered: Boolean
+        get() = prefs.getBoolean("surface-default-confirm-offered", false)
+        set(value) { prefs.edit().putBoolean("surface-default-confirm-offered", value).apply() }
 
     var screenOrientation: ScreenOrientation
         get() {
@@ -2130,6 +2174,7 @@ class Settings(private val context: Context) {
 
     companion object {
         const val PREFS_NAME = "settings"
+        private const val KEY_ADAPTIVE_VIDEO_USER_SET = "fiorino-adaptive-video-user-set"
 
         private val GESTURE_KEYS = listOf(
             "left-two-finger-gesture", "right-two-finger-gesture", "long-press-two-finger-gesture",

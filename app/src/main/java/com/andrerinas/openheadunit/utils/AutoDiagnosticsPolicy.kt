@@ -11,36 +11,37 @@ object AutoDiagnosticsPolicy {
      * runs even when a DONE marker exists or an automatic attempt was already made. An automatic
      * one needs no up-to-date DONE marker ([doneMarkerCurrent], see [isCurrent]) and no earlier
      * attempt in this process, so a failing dump cannot loop: the retry is the next app start.
+     * [automaticEnabled] is the diagnostic-logging setting: off, only a forced dump runs.
      */
     fun shouldDump(
         drivePresent: Boolean,
         doneMarkerCurrent: Boolean,
         attemptedThisProcess: Boolean,
         running: Boolean,
-        forced: Boolean
+        forced: Boolean,
+        automaticEnabled: Boolean = true
     ): Boolean {
         if (!drivePresent || running) return false
         if (forced) return true
-        return !doneMarkerCurrent && !attemptedThisProcess
+        return automaticEnabled && !doneMarkerCurrent && !attemptedThisProcess
     }
 
     enum class LogAction { NONE, START, STOP }
 
     /**
-     * What the automatic USB log should do on this check. It starts when a drive appears (not on
-     * every check, so the manual switch can turn it off while the drive stays in) and stops when
-     * the drive goes away, but only if the automatic start is what began it and the user's own
-     * switch is not on.
+     * What the automatic log writer should do on this check. With diagnostic logging on it runs
+     * from the first check on (internal storage without a drive, the drive when there is one), so
+     * it starts whenever it is not running. It stops again when the setting is turned off, but
+     * only if the automatic start is what began it and the user's own USB switch is not on.
      */
     fun logAction(
-        drivePresent: Boolean,
-        previouslyPresent: Boolean,
+        autoEnabled: Boolean,
         writerRunning: Boolean,
         startedAutomatically: Boolean,
         manualSwitchOn: Boolean
     ): LogAction = when {
-        drivePresent && !previouslyPresent && !writerRunning -> LogAction.START
-        !drivePresent && previouslyPresent && startedAutomatically && !manualSwitchOn -> LogAction.STOP
+        autoEnabled && !writerRunning -> LogAction.START
+        !autoEnabled && writerRunning && startedAutomatically && !manualSwitchOn -> LogAction.STOP
         else -> LogAction.NONE
     }
 
