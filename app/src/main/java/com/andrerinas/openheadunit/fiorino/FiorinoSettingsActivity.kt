@@ -30,8 +30,10 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     }
 
     private fun diagnosticStatus(state: AutoDiagnostics.State): String = when (state) {
-        is AutoDiagnostics.State.Writing -> getString(R.string.fiorino_diag_status_writing, state.progress)
-        is AutoDiagnostics.State.Done -> getString(R.string.fiorino_diag_status_done, state.folderPath)
+        is AutoDiagnostics.State.Writing ->
+            if (state.dump) getString(R.string.fiorino_diag_status_writing, state.progress) else state.progress
+        is AutoDiagnostics.State.Done ->
+            getString(if (state.dump) R.string.fiorino_diag_status_done else R.string.fiorino_log_status_done, state.folderPath)
         is AutoDiagnostics.State.Failed -> state.message
         is AutoDiagnostics.State.Idle -> getString(
             if (AutoDiagnostics.drivePresent) R.string.fiorino_diag_status_ready else R.string.fiorino_diag_status_no_drive)
@@ -118,10 +120,10 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             SimpleSettingsPolicy.DENSITY -> items.add(SettingItem.SettingEntry(id, R.string.fiorino_simple_density,
                 if (settings.dpiPixelDensity == 0) "Otomatik" else "${settings.dpiPixelDensity} DPI",
                 descriptionResId = R.string.fiorino_simple_density_hint) { pickDensity() })
-            SimpleSettingsPolicy.DIAG_WRITE -> {
+            SimpleSettingsPolicy.DIAG_TRANSFER -> {
                 val diagnostics = AutoDiagnostics.state
                 items.add(SettingItem.SettingEntry(id, R.string.fiorino_diag_write, diagnosticStatus(diagnostics),
-                    isEnabled = diagnostics !is AutoDiagnostics.State.Writing) { AutoDiagnostics.forceDump() })
+                    isEnabled = diagnostics !is AutoDiagnostics.State.Writing) { AutoDiagnostics.transferLogsNow() })
                 items.add(SettingItem.InfoBanner("diagInfo", R.string.fiorino_diag_info))
             }
             SimpleSettingsPolicy.DIAG_LOGGING -> items.add(SettingItem.ToggleSettingEntry(id,
@@ -198,6 +200,9 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             else com.andrerinas.openheadunit.utils.UsbLogWriter.stop()
             updatePreferences()
         })
+        val dumpState = AutoDiagnostics.state
+        advanced.add(SettingItem.SettingEntry("btDump", R.string.fiorino_diag_dump_expert, diagnosticStatus(dumpState),
+            isEnabled = dumpState !is AutoDiagnostics.State.Writing) { AutoDiagnostics.forceDump() })
         if (settings.fiorinoUsbLog) {
             advanced.add(SettingItem.InfoBanner("usbLogInfo", R.string.fiorino_usb_log,
                 com.andrerinas.openheadunit.utils.UsbLogWriter.status))

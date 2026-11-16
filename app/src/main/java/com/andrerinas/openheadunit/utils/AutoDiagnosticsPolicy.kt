@@ -5,26 +5,12 @@ import java.io.File
 /** The decisions of [AutoDiagnostics], free of Android and threads so they can be tested. */
 object AutoDiagnosticsPolicy {
     /**
-     * Whether a firmware dump should start now.
-     *
-     * Never without a drive and never while one is running. A forced dump (the settings button)
-     * runs even when a DONE marker exists or an automatic attempt was already made. An automatic
-     * one needs no up-to-date DONE marker ([doneMarkerCurrent], see [isCurrent]) and no earlier
-     * attempt in this process, so a failing dump cannot loop: the retry is the next app start.
-     * [automaticEnabled] is the diagnostic-logging setting: off, only a forced dump runs.
+     * Whether a firmware dump should start now. The dump is an expert action only: it never
+     * starts by itself, so this is true solely for a [forced] request (the expert entry in the
+     * advanced settings), and then only with a drive present and none already running.
      */
-    fun shouldDump(
-        drivePresent: Boolean,
-        doneMarkerCurrent: Boolean,
-        attemptedThisProcess: Boolean,
-        running: Boolean,
-        forced: Boolean,
-        automaticEnabled: Boolean = true
-    ): Boolean {
-        if (!drivePresent || running) return false
-        if (forced) return true
-        return automaticEnabled && !doneMarkerCurrent && !attemptedThisProcess
-    }
+    fun shouldDump(drivePresent: Boolean, running: Boolean, forced: Boolean): Boolean =
+        forced && drivePresent && !running
 
     enum class LogAction { NONE, START, STOP }
 

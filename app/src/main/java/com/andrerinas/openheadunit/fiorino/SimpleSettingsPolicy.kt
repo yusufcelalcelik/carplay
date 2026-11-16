@@ -16,7 +16,7 @@ object SimpleSettingsPolicy {
     const val MIC_TEST = "micTest"
     const val AUTO_QUALITY = "autoQuality"
     const val DENSITY = "density"
-    const val DIAG_WRITE = "diagWrite"
+    const val DIAG_TRANSFER = "diagTransfer"
     const val DIAG_LOGGING = "diagLogging"
     const val ALL_SETTINGS = "allSettings"
 
@@ -33,7 +33,7 @@ object SimpleSettingsPolicy {
         add(Entry(MIC_TEST, Section.SOUND))
         add(Entry(AUTO_QUALITY, Section.DISPLAY))
         add(Entry(DENSITY, Section.DISPLAY))
-        add(Entry(DIAG_WRITE, Section.DIAGNOSTICS))
+        add(Entry(DIAG_TRANSFER, Section.DIAGNOSTICS))
         if (diagnosticLoggingAvailable) add(Entry(DIAG_LOGGING, Section.DIAGNOSTICS))
         add(Entry(ALL_SETTINGS, Section.MORE))
     }

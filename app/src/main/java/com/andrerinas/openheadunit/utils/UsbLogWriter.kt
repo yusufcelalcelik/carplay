@@ -49,6 +49,19 @@ object UsbLogWriter {
 
     @Volatile private var thread: Thread? = null
 
+    /** Set by [requestHandover]; the loop acts on it at its next tick. */
+    @Volatile private var handoverRequested = false
+
+    /**
+     * Asks the running writer to copy the logs stored on the unit to the drive now, instead of
+     * waiting for the next drive probe. Returns false when the writer is not running.
+     */
+    fun requestHandover(): Boolean {
+        if (thread == null) return false
+        handoverRequested = true
+        return true
+    }
+
     val running: Boolean get() = thread != null
 
     @Synchronized
@@ -196,6 +209,19 @@ object UsbLogWriter {
                         // A volume that vanishes mid-lookup must cost this probe, not the thread.
                         val found = try { findDirectory(context) } catch (_: Exception) { null }
                         if (found != null) { driveDir = found; handoverDone = false; retryAt = 0L }
+                    }
+                }
+
+                // 1b. An explicit request: copy again now, provided something is left on the unit.
+                if (handoverRequested) {
+                    handoverRequested = false
+                    val d = driveDir
+                    if (d != null && handover == null) {
+                        if (!handoverDone) retryAt = 0L // a failed copy is retried now, not in 30 s
+                        else if (LogHandover.entries(internalDir).isNotEmpty()) {
+                            handoverDone = false
+                            retryAt = 0L
+                        }
                     }
                 }
 

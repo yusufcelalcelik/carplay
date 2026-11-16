@@ -1091,9 +1091,11 @@ class MainActivity : BaseActivity() {
         val dismiss = findViewById<View>(R.id.diagnostics_dismiss)
         val message: String? = when (state) {
             is AutoDiagnostics.State.Idle -> null
-            is AutoDiagnostics.State.Writing -> getString(R.string.fiorino_diag_banner_writing, state.progress)
+            is AutoDiagnostics.State.Writing ->
+                getString(if (state.dump) R.string.fiorino_diag_banner_writing else R.string.fiorino_log_banner_writing, state.progress)
             is AutoDiagnostics.State.Done ->
-                if (AutoDiagnostics.acknowledged) null else getString(R.string.fiorino_diag_banner_done)
+                if (AutoDiagnostics.acknowledged) null
+                else getString(if (state.dump) R.string.fiorino_diag_banner_done else R.string.fiorino_log_banner_done)
             is AutoDiagnostics.State.Failed -> if (AutoDiagnostics.acknowledged) null else state.message
         }
         if (message == null) {

@@ -14,7 +14,7 @@ class SimpleSettingsPolicyTest {
         assertEquals(full.size, full.map { it.id }.toSet().size)
         assertEquals(
             listOf("wirelessMethod", "projectionPhone", "speedVolume", "speechDucking", "micTest",
-                "autoQuality", "density", "diagWrite", "diagLogging", "allSettings"),
+                "autoQuality", "density", "diagTransfer", "diagLogging", "allSettings"),
             full.map { it.id })
     }
 

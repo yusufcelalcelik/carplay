@@ -18,9 +18,12 @@ import java.util.concurrent.TimeUnit
  * Zero-touch diagnostics for units with no adb. With [Settings.fiorinoDiagnosticLogging] on, the
  * app log is written continuously: to internal storage while no drive is present, and once a
  * removable drive is plugged in the stored files are copied to it and the log continues there
- * ([UsbLogWriter]); a firmware Bluetooth dump ([FirmwareBtDump]) is written once as well. The
- * drive is looked for at start and every 5 seconds, and at once when the system says a volume was
- * mounted. With the setting off nothing is written automatically; [forceDump] still works.
+ * ([UsbLogWriter]). The drive is looked for at start and every 5 seconds, and at once when the
+ * system says a volume was mounted. With the setting off nothing is written automatically.
+ *
+ * The firmware Bluetooth dump ([FirmwareBtDump]) never runs by itself any more: only the expert
+ * action [forceDump] starts it. [transferLogsNow] copies the logs stored on the unit to the drive
+ * at once.
  *
  * All file I/O runs on background threads; listeners are called on the main thread. Holds only
  * the application context.
@@ -30,8 +33,9 @@ object AutoDiagnostics {
 
     sealed class State {
         object Idle : State()
-        data class Writing(val progress: String) : State()
-        data class Done(val folderPath: String) : State()
+        /** [dump]: the progress is the firmware dump's (the expert action), not the log copy's. */
+        data class Writing(val progress: String, val dump: Boolean = false) : State()
+        data class Done(val folderPath: String, val dump: Boolean = false) : State()
         data class Failed(val message: String) : State()
     }
 
@@ -51,11 +55,11 @@ object AutoDiagnostics {
     private var current: State = State.Idle
     private var doneAcknowledged = false
     private var dumpThread: Thread? = null
+    private var transferThread: Thread? = null
     private var previouslyPresent = false
     private var currentRoot: String? = null
     private var logStartedAutomatically = false
     private var handoverShowing = false
-    private val attemptedRoots = HashSet<String>()
 
     val state: State get() = synchronized(lock) { current }
 
@@ -91,10 +95,22 @@ object AutoDiagnostics {
         }
     }
 
-    /** Runs the firmware dump now, also when a DONE marker exists. Needs a drive. */
+    /**
+     * Expert action: runs the firmware Bluetooth dump now, also when a DONE marker exists.
+     * Needs a drive. Nothing else starts it.
+     */
     fun forceDump() {
         val exec = executor ?: return
         try { exec.execute { safeTick(forced = true) } } catch (_: Exception) {}
+    }
+
+    /**
+     * Copies the log files stored on the unit to the drive now and reports through the state
+     * (Writing, then Done; Failed when there is no drive). Does not wait for the next probe.
+     */
+    fun transferLogsNow() {
+        val exec = executor ?: return
+        try { exec.execute { safeTransfer() } } catch (_: Exception) {}
     }
 
     /** The user dismissed the Done or Failed banner. Reset when the drive goes or a dump starts. */
@@ -132,7 +148,7 @@ object AutoDiagnostics {
     /** Progress of the internal-to-drive log copy, shown through the same state as the dump. */
     private val handoverListener = object : UsbLogWriter.HandoverListener {
         override fun onProgress(text: String) {
-            val show = synchronized(lock) { (dumpThread == null).also { if (it) handoverShowing = true } }
+            val show = synchronized(lock) { (dumpThread == null && transferThread == null).also { if (it) handoverShowing = true } }
             if (show) setState(State.Writing(text))
         }
         override fun onDone(folderPath: String) {
@@ -189,25 +205,10 @@ object AutoDiagnostics {
             if (forced) setState(State.Failed(context.getString(R.string.fiorino_diag_no_drive)))
             return
         }
-        val automatic = diagnosticLoggingEnabled(context)
-        val logsDir = File(root, FirmwareBtDump.LOG_DIR)
-        val done = AutoDiagnosticsPolicy.latestDoneDump(logsDir)
         val shouldDump = synchronized(lock) {
-            AutoDiagnosticsPolicy.shouldDump(
-                drivePresent = true,
-                doneMarkerCurrent = AutoDiagnosticsPolicy.isCurrent(done?.let { AutoDiagnosticsPolicy.doneVersion(it) }),
-                attemptedThisProcess = rootPath in attemptedRoots,
-                running = dumpThread != null,
-                forced = forced,
-                automaticEnabled = automatic
-            )
+            AutoDiagnosticsPolicy.shouldDump(drivePresent = true, running = dumpThread != null, forced = forced)
         }
-        if (shouldDump) {
-            startDump(context, root)
-        } else if (done != null && state is State.Idle && synchronized(lock) { dumpThread == null }) {
-            // Written by an earlier run: the user is told it is on the drive.
-            setState(State.Done(done.path))
-        }
+        if (shouldDump) startDump(context, root)
     }
 
     private fun handleLog(context: Context) {
@@ -238,13 +239,13 @@ object AutoDiagnostics {
     private fun startDump(context: Context, root: File) {
         val thread = Thread({
             val result = try {
-                FirmwareBtDump.run(context, root) { progress -> setState(State.Writing(progress)) }
+                FirmwareBtDump.run(context, root) { progress -> setState(State.Writing(progress, dump = true)) }
             } catch (t: Throwable) {
                 Result.failure(t)
             }
             synchronized(lock) { dumpThread = null }
             result.fold(
-                onSuccess = { setState(State.Done(it.path)) },
+                onSuccess = { setState(State.Done(it.path, dump = true)) },
                 onFailure = {
                     AppLog.w("AutoDiagnostics: dump failed: ${it.message}")
                     // A drive pulled mid-dump is the user's doing, not a failure to report.
@@ -260,9 +261,66 @@ object AutoDiagnostics {
         synchronized(lock) {
             if (dumpThread != null) return
             dumpThread = thread
-            attemptedRoots.add(root.path)
         }
-        setState(State.Writing(context.getString(R.string.fiorino_diag_starting)))
+        setState(State.Writing(context.getString(R.string.fiorino_diag_starting), dump = true))
+        thread.start()
+    }
+
+    private fun safeTransfer() {
+        try {
+            transfer()
+        } catch (t: Throwable) {
+            AppLog.w("AutoDiagnostics: log transfer failed: ${t.message}")
+        }
+    }
+
+    private fun transfer() {
+        val context = app ?: return
+        val root = UsbVolumeFinder.findRoot(context)
+        if (root == null) {
+            setState(State.Failed(context.getString(R.string.fiorino_diag_no_drive)))
+            return
+        }
+        val driveDir = File(root, LogFilePolicy.DIR_NAME)
+        if (!driveDir.isDirectory && !driveDir.mkdirs()) {
+            setState(State.Failed(context.getString(R.string.fiorino_log_transfer_failed)))
+            return
+        }
+        // The running writer owns the copy (it also moves the live log); it reports through the
+        // handover listener. Without a writer the stored files are copied directly.
+        if (UsbLogWriter.requestHandover()) {
+            // Nothing left to copy: the drive already holds everything, say so at once.
+            val idle = synchronized(lock) { transferThread == null && dumpThread == null && !handoverShowing }
+            val internalDir = File(context.filesDir, LogFilePolicy.DIR_NAME)
+            if (idle && LogHandover.entries(internalDir).isEmpty() && state !is State.Writing) {
+                setState(State.Done(driveDir.path))
+            }
+            return
+        }
+        val internalDir = File(context.filesDir, LogFilePolicy.DIR_NAME)
+        val thread = Thread({
+            try {
+                setState(State.Writing(context.getString(R.string.fiorino_log_transfer_starting)))
+                val outcome = LogHandover.run(internalDir, driveDir, emptySet(), cancelled = { false }) { d, t ->
+                    setState(State.Writing(context.getString(R.string.fiorino_log_transfer_progress, d, t)))
+                }
+                when {
+                    !outcome.aborted -> setState(State.Done(driveDir.path))
+                    drivePresent -> setState(State.Failed(context.getString(R.string.fiorino_log_transfer_failed)))
+                    else -> setState(State.Idle)
+                }
+            } catch (t: Throwable) {
+                AppLog.w("AutoDiagnostics: log transfer failed: ${t.message}")
+                setState(State.Failed(context.getString(R.string.fiorino_log_transfer_failed)))
+            } finally {
+                synchronized(lock) { transferThread = null }
+            }
+        }, "LogTransfer")
+        thread.isDaemon = true
+        synchronized(lock) {
+            if (transferThread != null || dumpThread != null) return
+            transferThread = thread
+        }
         thread.start()
     }
 }

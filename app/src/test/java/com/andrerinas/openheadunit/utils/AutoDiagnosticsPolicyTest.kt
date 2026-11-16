@@ -10,40 +10,19 @@ import java.io.File
 class AutoDiagnosticsPolicyTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private fun dump(
-        drive: Boolean = true, done: Boolean = false, attempted: Boolean = false,
-        running: Boolean = false, forced: Boolean = false
-    ) = AutoDiagnosticsPolicy.shouldDump(drive, done, attempted, running, forced) // done = a CURRENT marker
+    private fun dump(drive: Boolean = true, running: Boolean = false, forced: Boolean = false) =
+        AutoDiagnosticsPolicy.shouldDump(drive, running, forced)
 
-    @Test fun `dumps once when a drive is present without a done marker`() {
-        assertTrue(dump())
+    @Test fun `the automatic path never dumps`() {
+        for (drive in listOf(true, false)) for (running in listOf(true, false)) {
+            assertFalse(dump(drive = drive, running = running, forced = false))
+        }
     }
 
-    @Test fun `never without a drive, even when forced`() {
-        assertFalse(dump(drive = false))
+    @Test fun `only an expert request dumps, and only with a drive and none running`() {
+        assertTrue(dump(forced = true))
         assertFalse(dump(drive = false, forced = true))
-    }
-
-    @Test fun `never while one is running, even when forced`() {
-        assertFalse(dump(running = true))
         assertFalse(dump(running = true, forced = true))
-    }
-
-    @Test fun `a done marker stops the automatic dump but not a forced one`() {
-        assertFalse(dump(done = true))
-        assertTrue(dump(done = true, forced = true))
-    }
-
-    @Test fun `one automatic attempt per process, a forced one still runs`() {
-        assertFalse(dump(attempted = true))
-        assertTrue(dump(attempted = true, forced = true))
-        assertTrue(dump(done = true, attempted = true, forced = true))
-    }
-
-    @Test fun `automatic dump needs the diagnostic setting, a forced one does not`() {
-        assertFalse(AutoDiagnosticsPolicy.shouldDump(true, false, false, false, false, automaticEnabled = false))
-        assertTrue(AutoDiagnosticsPolicy.shouldDump(true, false, false, false, true, automaticEnabled = false))
-        assertTrue(AutoDiagnosticsPolicy.shouldDump(true, false, false, false, false, automaticEnabled = true))
     }
 
     @Test fun `log starts whenever enabled and not running, drive or not`() {
@@ -106,18 +85,17 @@ class AutoDiagnosticsPolicyTest {
         assertEquals(FirmwareBtDump.FORMAT_VERSION, AutoDiagnosticsPolicy.doneVersion(File(logs, "btdump_a")))
     }
 
-    @Test fun `unversioned newest marker makes the automatic dump run again, a current one does not`() {
+    @Test fun `the newest marker decides, an older current one does not cover a newer unversioned one`() {
         val logs = tmp.newFolder("FiorinoLogs")
-        marker(logs, "btdump_20260101_000000", "")
         fun current() = AutoDiagnosticsPolicy.isCurrent(
             AutoDiagnosticsPolicy.latestDoneDump(logs)?.let { AutoDiagnosticsPolicy.doneVersion(it) })
+        marker(logs, "btdump_20260101_000000", "")
         assertFalse(current())
-        assertTrue(dump(done = current()))
         marker(logs, "btdump_20260102_000000", FirmwareBtDump.doneMarkerText(1L))
         assertTrue(current())
-        assertFalse(dump(done = current()))
-        // The newest marker decides: an older current one does not cover a newer unversioned one.
         marker(logs, "btdump_20260103_000000", "")
         assertFalse(current())
+        // A missing or outdated marker never makes the automatic path dump.
+        assertFalse(dump(forced = false))
     }
 }
