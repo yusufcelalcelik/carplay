@@ -3,6 +3,8 @@ package com.andrerinas.openheadunit.location
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.location.GnssStatus
+import android.location.GpsStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -14,6 +16,9 @@ import android.os.SystemClock
 import androidx.core.content.PermissionChecker
 import com.andrerinas.openheadunit.App
 import com.andrerinas.openheadunit.contract.LocationUpdateIntent
+import com.andrerinas.openheadunit.fiorino.GpsHealth
+import com.andrerinas.openheadunit.fiorino.NmeaRmc
+import com.andrerinas.openheadunit.fiorino.VehicleSpeed
 import com.andrerinas.openheadunit.utils.AppLog
 
 class GpsLocation constructor(private val context: Context): LocationListener {
@@ -34,6 +39,25 @@ class GpsLocation constructor(private val context: Context): LocationListener {
     private var subscribedAtMs: Long = 0L
 
     private var staleFixReported = false
+
+    // Diagnostics, once per subscription: whether the receiver hears satellites at all, and whether
+    // its fixes carry a speed. Never carries a position.
+    private var firstFixHadSpeed: Boolean? = null
+    private var noFixReported = false
+    private var statusListenerRegistered = false
+    private var gnssCallback: Any? = null
+    @Suppress("DEPRECATION") private var legacyStatusListener: GpsStatus.Listener? = null
+    private var nmeaListener: Any? = null
+
+    private val noFixDiagnostic = Runnable {
+        if (requested && lastGpsFix == null && !noFixReported) {
+            noFixReported = true
+            AppLog.w("GpsLocation: no fix ${NO_FIX_REPORT_MS / 1000}s after subscribing: " +
+                "provider enabled=${runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrNull()}, " +
+                "satellites in view=${GpsHealth.satellitesInView} used=${GpsHealth.satellitesUsed}, " +
+                "NMEA sentences=${GpsHealth.nmeaSentences}")
+        }
+    }
 
     // Android Auto is reported to prefer the car's GPS but fall back to the phone's own once the
     // car's signal looks interrupted, so a head unit that stops emitting looks like a head unit
@@ -84,7 +108,11 @@ class GpsLocation constructor(private val context: Context): LocationListener {
         AppLog.i("Request location updates")
         val hasPermission = PermissionChecker.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PermissionChecker.PERMISSION_GRANTED
         val providerEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
-        if (hasPermission && providerEnabled) {
+        // A provider that exists but is switched off in location settings still accepts a
+        // subscription and starts delivering once enabled, so do not skip it: speed-dependent
+        // volume would otherwise never get a fix after the user turns location on mid-session.
+        val providerExists = providerEnabled || locationManager.allProviders.contains(LocationManager.GPS_PROVIDER)
+        if (hasPermission && providerExists) {
             // No minDistance: Android ANDs the time and distance gates, so any non-zero distance
             // stops a stationary head unit after its very first fix. Asking on time alone is what
             // a real head unit does, and it costs nothing extra - the chip is already running.
@@ -101,8 +129,19 @@ class GpsLocation constructor(private val context: Context): LocationListener {
             requested = true
             subscribedAtMs = SystemClock.elapsedRealtime()
             handler.postDelayed(periodicResend, RESEND_INTERVAL_MS)
+            GpsHealth.reset()
+            GpsHealth.active = true
+            GpsHealth.permission = true
+            GpsHealth.providerEnabled = providerEnabled
+            registerStatusListeners()
+            handler.postDelayed(noFixDiagnostic, NO_FIX_REPORT_MS)
+            AppLog.i("GpsLocation: subscribed to GPS_PROVIDER every ${UPDATE_INTERVAL_MS}ms, provider enabled=$providerEnabled")
         } else {
-            AppLog.i("GpsLocation: not requesting updates, ACCESS_FINE_LOCATION granted=$hasPermission GPS_PROVIDER enabled=$providerEnabled")
+            GpsHealth.reset()
+            GpsHealth.active = true
+            GpsHealth.permission = hasPermission
+            GpsHealth.providerEnabled = providerEnabled
+            AppLog.i("GpsLocation: not requesting updates, ACCESS_FINE_LOCATION granted=$hasPermission GPS_PROVIDER enabled=$providerEnabled exists=$providerExists")
         }
     }
 
@@ -126,7 +165,13 @@ class GpsLocation constructor(private val context: Context): LocationListener {
         if (AppLog.LOG_VERBOSE) {
             AppLog.v("GpsLocation: fix received")
         }
-        com.andrerinas.openheadunit.fiorino.VehicleSpeed.update(location)
+        if (firstFixHadSpeed == null) {
+            firstFixHadSpeed = location.hasSpeed()
+            AppLog.i("GpsLocation: first fix hasSpeed=${location.hasSpeed()} hasAccuracy=${location.hasAccuracy()} " +
+                "satellites in view=${GpsHealth.satellitesInView} used=${GpsHealth.satellitesUsed}")
+        }
+        GpsHealth.lastFixElapsedMs = SystemClock.elapsedRealtime()
+        VehicleSpeed.update(location)
         lastGpsFix = location
         lastGpsFixAtMs = SystemClock.elapsedRealtime()
         // Reset here rather than in the resend's fresh branch: on a healthy chip that branch never
@@ -143,10 +188,77 @@ class GpsLocation constructor(private val context: Context): LocationListener {
 
     override fun onProviderEnabled(provider: String) {
         AppLog.i(provider)
+        if (provider == LocationManager.GPS_PROVIDER) GpsHealth.providerEnabled = true
     }
 
     override fun onProviderDisabled(provider: String) {
         AppLog.i(provider)
+        if (provider == LocationManager.GPS_PROVIDER) GpsHealth.providerEnabled = false
+    }
+
+    /** Satellite counts and raw NMEA, so a log shows whether the antenna produces anything. */
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun registerStatusListeners() {
+        if (statusListenerRegistered) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val cb = object : GnssStatus.Callback() {
+                    override fun onSatelliteStatusChanged(status: GnssStatus) {
+                        var used = 0
+                        for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
+                        GpsHealth.satellitesInView = status.satelliteCount
+                        GpsHealth.satellitesUsed = used
+                    }
+                }
+                gnssCallback = cb
+                locationManager.registerGnssStatusCallback(cb)
+                val nmea = android.location.OnNmeaMessageListener { message, _ -> onNmea(message) }
+                nmeaListener = nmea
+                locationManager.addNmeaListener(nmea)
+            } else {
+                val l = GpsStatus.Listener {
+                    val status = locationManager.getGpsStatus(null) ?: return@Listener
+                    var inView = 0
+                    var used = 0
+                    for (sat in status.satellites) { inView++; if (sat.usedInFix()) used++ }
+                    GpsHealth.satellitesInView = inView
+                    GpsHealth.satellitesUsed = used
+                }
+                legacyStatusListener = l
+                locationManager.addGpsStatusListener(l)
+                val nmea = GpsStatus.NmeaListener { _, message -> onNmea(message) }
+                nmeaListener = nmea
+                locationManager.addNmeaListener(nmea)
+            }
+            statusListenerRegistered = true
+        } catch (e: Exception) {
+            AppLog.w("GpsLocation: satellite/NMEA diagnostics unavailable (${e.javaClass.simpleName})")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun unregisterStatusListeners() {
+        if (!statusListenerRegistered) return
+        statusListenerRegistered = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                (gnssCallback as? GnssStatus.Callback)?.let(locationManager::unregisterGnssStatusCallback)
+                (nmeaListener as? android.location.OnNmeaMessageListener)?.let(locationManager::removeNmeaListener)
+            } else {
+                legacyStatusListener?.let(locationManager::removeGpsStatusListener)
+                (nmeaListener as? GpsStatus.NmeaListener)?.let(locationManager::removeNmeaListener)
+            }
+        } catch (e: Exception) {
+            AppLog.w("GpsLocation: could not remove diagnostics listeners (${e.javaClass.simpleName})")
+        }
+        gnssCallback = null; legacyStatusListener = null; nmeaListener = null
+    }
+
+    private fun onNmea(sentence: String) {
+        GpsHealth.nmeaSentences++
+        NmeaRmc.parseSpeedKmh(sentence)?.let(VehicleSpeed::updateFromNmea)
     }
 
     fun stop() {
@@ -158,13 +270,19 @@ class GpsLocation constructor(private val context: Context): LocationListener {
         lastGpsFixAtMs = 0L
         subscribedAtMs = 0L
         staleFixReported = false
+        firstFixHadSpeed = null
+        noFixReported = false
+        unregisterStatusListeners()
+        GpsHealth.reset()
         locationManager.removeUpdates(this)
         handler.removeCallbacks(periodicResend)
+        handler.removeCallbacks(noFixDiagnostic)
     }
 
     private companion object {
         const val UPDATE_INTERVAL_MS = 1000L
         const val RESEND_INTERVAL_MS = 3000L
+        const val NO_FIX_REPORT_MS = 30_000L
 
         /** How stale the last real fix may be before a resend stops standing in for it. */
         const val RESEND_MAX_AGE_MS = 60_000L

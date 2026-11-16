@@ -11,7 +11,7 @@
     <string name="fiorino_ducking">Anonslarda müziği otomatik kıs</string>
     <string name="fiorino_speech_level">Anons sırasında müzik seviyesi</string>
     <string name="fiorino_speed_volume">Hıza göre teyp sesi</string>
-    <string name="fiorino_speed_description">Teybin medya sesi GPS hızıyla adım adım artar. Referans hızı düşürürseniz kademeler daha erken devreye girer. Yavaşlayınca ses eski seviyesine döner.</string>
+    <string name="fiorino_speed_description">Teybin medya sesi araç hızıyla (CAN-bus veya GPS) adım adım artar. Referans hızı düşürürseniz kademeler daha erken devreye girer. Yavaşlayınca ses eski seviyesine döner.</string>
     <string name="fiorino_speed_boost">En fazla eklenecek ses kademesi</string>
     <string name="fiorino_speed_full_boost">Ses artışı için referans hız</string>
     <string name="fiorino_speed_kmh">%1$d km/sa</string>
@@ -19,6 +19,15 @@
     <string name="fiorino_speed_output_android">Ses çıkışı Android medya</string>
     <string name="fiorino_speed_output_unavailable">Ses kontrolü erişilemiyor</string>
     <string name="fiorino_speed_output_waiting">Android Auto oturumu bekleniyor</string>
+    <string name="fiorino_speed_none">Hız bilgisi yok: GPS ve CAN-bus verisi alınamadı</string>
+    <string name="fiorino_speed_no_permission">Hız bilgisi yok: konum izni verilmemiş</string>
+    <string name="fiorino_speed_gps_off">GPS kapalı (konum ayarlarını kontrol edin)</string>
+    <string name="fiorino_speed_gps_nosignal">GPS sinyali yok (uydu: %1$d)</string>
+    <string name="fiorino_speed_gps_fix_nospeed">GPS konum buldu, hız bilgisi bekleniyor</string>
+    <string name="fiorino_speed_source_nmea">GPS NMEA</string>
+    <string name="fiorino_speed_source_canbus">CAN-bus</string>
+    <string name="fiorino_speed_source_gps">GPS</string>
+    <string name="fiorino_speed_source_gps_derived">GPS konumundan</string>
     <string name="fiorino_speed_gps_waiting">Teybin GPS hızı bekleniyor</string>
     <string name="fiorino_android_bt_unavailable">Android Auto, teybin Android Bluetooth servisine erişemedi. Fabrika CAR-KIT bağlı olsa da Android Auto bu servisi kullanamayabilir. USB ile bağlanabilirsin.</string>
     <string name="fiorino_android_bt_canceled">Android Bluetooth açma onayı tamamlanmadı. Kablosuz eşleştirmeyi yeniden deneyebilirsin.</string>

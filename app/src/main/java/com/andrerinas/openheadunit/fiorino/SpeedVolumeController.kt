@@ -28,10 +28,16 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val ownership = Mutex()
     private var worker: Job? = null
+    private var canReceiver: CanBusSpeedReceiver? = null
 
     fun start() {
         if (worker?.isActive == true) return
-        VehicleSpeed.clear()
+        VehicleSpeed.beginSession()
+        CanBusSpeedReceiver.unregister(appContext, canReceiver)
+        canReceiver = CanBusSpeedReceiver.register(appContext)
+        val gpsFeature = appContext.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LOCATION_GPS)
+        AppLog.i("Fiorino speed volume: speed sources = canbus broadcast (${if (canReceiver != null) "listening" else "unavailable"}), " +
+            "GPS (system feature=$gpsFeature)")
         worker = scope.launch(Dispatchers.IO) {
             // Finish restoring the previous session before a reconnect can take over the volume.
             ownership.withLock {
@@ -66,8 +72,13 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                     }
                 }
 
+                var noSourceLogged = false
                 try {
                     while (isActive) {
+                        if (!noSourceLogged && VehicleSpeed.availability() == SpeedAvailability.NONE) {
+                            noSourceLogged = true
+                            AppLog.w("Fiorino speed volume: no speed source available (no CAN-bus speed, no GPS fix); volume stays unchanged")
+                        }
                         if (audio.mode == AudioManager.MODE_NORMAL) {
                             if (!settings.speedVolumeEnabled) {
                                 restore()
@@ -84,7 +95,7 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                         ensureActive()
                                         microntek.write(next)
                                         policy.applied(next)
-                                        AppLog.d("Fiorino speed volume: GPS km/h=$speed, Microntek command step=$next")
+                                        AppLog.d("Fiorino speed volume: speed km/h=$speed (${VehicleSpeed.currentSource()?.label}), Microntek command step=$next")
                                     }
                                 } else if (!audio.isVolumeFixed) {
                                     val policy = androidPolicy ?: SpeedVolumePolicy().also { androidPolicy = it }
@@ -95,7 +106,7 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                         ensureActive()
                                         audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
                                         val applied = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                        AppLog.d("Fiorino speed volume: GPS km/h=$speed, Android requested=$next applied=$applied")
+                                        AppLog.d("Fiorino speed volume: speed km/h=$speed (${VehicleSpeed.currentSource()?.label}), Android requested=$next applied=$applied")
                                     }
                                 }
                             }
@@ -117,6 +128,8 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
 
     fun stop() {
         worker?.cancel()
+        CanBusSpeedReceiver.unregister(appContext, canReceiver)
+        canReceiver = null
         output = null
         VehicleSpeed.clear()
     }

@@ -5,13 +5,27 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class VehicleSpeedFreshnessTest {
-    @Test fun `legacy provider with no elapsed timestamp can contribute a fresh fix`() {
-        assertEquals(9_500L, VehicleSpeed.fixElapsedMs(0, 99_500, 10_000, 100_000))
-        assertNull(VehicleSpeed.fixElapsedMs(0, 90_000, 10_000, 100_000))
-        assertNull(VehicleSpeed.fixElapsedMs(0, 101_000, 10_000, 100_000))
+    @Test fun `a head unit clock years off does not reject the fix`() {
+        // Receipt stamping never consults the fix clocks; they are only reported as skew.
+        val years = 3L * 365 * 24 * 3600 * 1000
+        assertEquals(years, FixPolicy.skewMs(1_000, 1_000 + years))
+        assertNull(FixPolicy.skewMs(0, 10_000)) // elapsedRealtimeNanos left unset by the HAL
     }
 
-    @Test fun `fresh wall time cannot renew a stale monotonic fix`() {
-        assertNull(VehicleSpeed.fixElapsedMs(1_000_000_000, 100_000, 10_000, 100_000))
+    @Test fun `only mock and poor accuracy fixes are rejected`() {
+        assertNull(FixPolicy.rejection(false, true, 49f))
+        assertNull(FixPolicy.rejection(false, false, 0f))
+        assertEquals(FixRejection.POOR_ACCURACY, FixPolicy.rejection(false, true, 51f))
+        assertEquals(FixRejection.MOCK, FixPolicy.rejection(true, true, 5f))
+    }
+
+    @Test fun `repeated rejections are logged once per interval with a count`() {
+        val l = ReasonLimiter(30_000)
+        assertEquals(1, l.allow("a", 0))
+        assertEquals(0, l.allow("a", 1000))
+        assertEquals(0, l.allow("a", 2000))
+        assertEquals(1, l.allow("b", 2000))
+        assertEquals(3, l.allow("a", 30_000))
+        assertEquals(0, l.allow("a", 31_000))
     }
 }

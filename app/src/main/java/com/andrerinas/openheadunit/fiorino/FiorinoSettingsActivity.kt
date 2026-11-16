@@ -228,8 +228,24 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             SpeedVolumeController.Output.UNAVAILABLE -> R.string.fiorino_speed_output_unavailable
             null -> R.string.fiorino_speed_output_waiting
         }
-        val speedStatus = VehicleSpeed.current()?.let { getString(R.string.fiorino_speed_kmh, it.toInt()) }
-            ?: getString(R.string.fiorino_speed_gps_waiting)
+        val speedStatus = when (SpeedStatusPolicy.of(VehicleSpeed.availability(),
+            GpsHealth.condition(android.os.SystemClock.elapsedRealtime()))) {
+            SpeedStatusKind.ACTIVE -> {
+                val source = when (VehicleSpeed.currentSource()) {
+                    SpeedSource.CANBUS -> R.string.fiorino_speed_source_canbus
+                    SpeedSource.GPS_DERIVED -> R.string.fiorino_speed_source_gps_derived
+                    SpeedSource.NMEA -> R.string.fiorino_speed_source_nmea
+                    else -> R.string.fiorino_speed_source_gps
+                }
+                "${getString(R.string.fiorino_speed_kmh, VehicleSpeed.current()?.toInt() ?: 0)} (${getString(source)})"
+            }
+            SpeedStatusKind.NO_PERMISSION -> getString(R.string.fiorino_speed_no_permission)
+            SpeedStatusKind.GPS_OFF -> getString(R.string.fiorino_speed_gps_off)
+            SpeedStatusKind.NO_SIGNAL -> getString(R.string.fiorino_speed_gps_nosignal, GpsHealth.satellitesInView)
+            SpeedStatusKind.FIX_NO_SPEED -> getString(R.string.fiorino_speed_gps_fix_nospeed)
+            SpeedStatusKind.NO_SOURCE -> getString(R.string.fiorino_speed_none)
+            SpeedStatusKind.WAITING -> getString(R.string.fiorino_speed_gps_waiting)
+        }
         advanced.add(SettingItem.InfoBanner("speedStatus", R.string.fiorino_speed_volume,
             "${getString(volumeOutput)} · $speedStatus"))
         advanced.add(SettingItem.SliderSettingEntry("speedBoost", R.string.fiorino_speed_boost,
