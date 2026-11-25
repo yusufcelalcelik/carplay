@@ -24,6 +24,8 @@ import com.andrerinas.openheadunit.connection.wifi.direct.StoredP2pIdentity
 import com.andrerinas.openheadunit.aap.AapService
 
 import com.andrerinas.openheadunit.connection.wifi.direct.WifiBandCapability
+import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.usbdongle.UsbDongleCarrier
+import com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.zjsocket.ZjSocketCarrier
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.zjsocket.ZjSocketPolicy
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.zjsocket.ZjSocketProbe
@@ -216,6 +218,10 @@ class NativeAaHandshakeManager(
         }
 
         fun checkCompatibility(context: Context): Boolean {
+            if (UsbBtDongleManager.carries(context)) {
+                AppLog.i("NativeAA: Bluetooth runs over the USB Bluetooth dongle, so the RFCOMM compatibility check does not apply.")
+                return true
+            }
             if (Esp32RelaySession.hasSavedEsp32Relay(context)) {
                 AppLog.i("NativeAA: Bluetooth runs over the Bluetooth relay, so the RFCOMM compatibility check does not apply.")
                 return true
@@ -960,6 +966,14 @@ class NativeAaHandshakeManager(
         // "are the RFCOMM listeners up", which is what isActive() callers are asking; stop() takes
         // this down either way.
         startWppTcpServer()
+
+        // A USB Bluetooth dongle that this app drives itself beats every other route: the unit's own
+        // Bluetooth is what is broken on the units this is for. Wired Android Auto never gets here.
+        if (UsbBtDongleManager.carries(context)) {
+            ConnectionIssues.clear(context, ConnectionIssue.BLUETOOTH_RADIO_UNAVAILABLE)
+            startOverUsbDongle()
+            return
+        }
 
         // Ask the daemon before deciding, on the units where the answer can change the route.
         // Off the main thread when the selected cache has no answer, then resume the same arming.
@@ -3207,6 +3221,39 @@ class NativeAaHandshakeManager(
         }
     }
 
+    private fun startOverUsbDongle() {
+        isRunning = true
+        notStartedReason = null
+        aaListenersClosedForSession = false
+        localRadioName = "USB Bluetooth dongle"
+        AppLog.i(
+            "NativeAA: [USB-BT] the handshake goes over the USB Bluetooth dongle this app drives itself " +
+                "(own HCI/L2CAP/SDP/RFCOMM stack); android.bluetooth is not used."
+        )
+        val carrier = UsbDongleCarrier(
+            serve = { link ->
+                ConnectionStageTracker.report(ConnectionStage.PHONE_ANSWERED)
+                handleHandshake(link)
+            },
+            isRunning = { isRunning },
+            mayServeHandshake = { NativeHandoffPolicy.shouldServeHandshake(consecutiveHandshakeFailures) },
+            onPhoneEvidence = { resetHandshakeBackoff() },
+        )
+        moduleCarrier = carrier
+        wakeAwaitingModule = false
+        scope.launch(Dispatchers.IO + CoroutineName("NativeAa-UsbDongleCarrier")) {
+            try {
+                carrier.run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("NativeAA: [USB-BT] carrier stopped unexpectedly: ${e.message}", e)
+            }
+        }
+        // The dongle dials the phone's hands-free profile, which is what makes it open the AA channel.
+        UsbBtDongleManager.wake()
+    }
+
     private fun startOverZjSocket() {
         isRunning = true
         notStartedReason = null
@@ -4410,6 +4457,7 @@ class NativeAaHandshakeManager(
         // cancelling the scope alone cannot, since that read has no suspension point. Nulled as well
         // as closed: start() builds a fresh one, and a stale reference would take the next session's
         // wake requests to a dead channel.
+        if (moduleCarrier is UsbDongleCarrier) UsbBtDongleManager.stop("native Android Auto stopped")
         moduleCarrier?.close()
         moduleCarrier = null
         // Cancel / mode stop: HFP may still be up from HFP_ON before projection ever landed.

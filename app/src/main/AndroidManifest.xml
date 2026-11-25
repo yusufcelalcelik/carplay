@@ -160,6 +160,23 @@
                 android:resource="@xml/usb_device_filter" />
         </activity>
 
+        <!-- USB Bluetooth dongle used as the head unit's Bluetooth for wireless Android Auto. -->
+        <activity
+            android:name=".connection.bluetooth.usbdongle.UsbBtDongleAttachedActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/AppTheme.Translucent">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_bt_dongle_filter" />
+        </activity>
+
 
         <activity
             android:name=".main.MainActivity"

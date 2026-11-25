@@ -1,6 +1,7 @@
 package com.andrerinas.openheadunit.fiorino
 
 import com.andrerinas.openheadunit.R
+import com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.os.Bundle
 import android.content.Intent
@@ -30,6 +31,9 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     private val diagnosticsListener = AutoDiagnostics.Listener {
         if (!isFinishing && !isDestroyed) updatePreferences()
     }
+    private val usbBluetoothListener: () -> Unit = {
+        runOnUiThread { if (!isFinishing && !isDestroyed) updatePreferences() }
+    }
 
     private fun diagnosticStatus(state: AutoDiagnostics.State): String = when (state) {
         is AutoDiagnostics.State.Writing ->
@@ -49,6 +53,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     override fun onStart() {
         super.onStart()
         AutoDiagnostics.addListener(diagnosticsListener)
+        UsbBtDongleManager.addStatusListener(usbBluetoothListener)
     }
 
     override fun onResume() {
@@ -75,7 +80,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
     private fun simpleItems(): List<SettingItem> {
         val items = mutableListOf<SettingItem>()
         var section: SimpleSettingsPolicy.Section? = null
-        for (entry in SimpleSettingsPolicy.entries(DIAGNOSTIC_LOGGING_AVAILABLE)) {
+        for (entry in SimpleSettingsPolicy.entries(DIAGNOSTIC_LOGGING_AVAILABLE, UsbBtDongleManager.present(this))) {
             if (entry.section != section) {
                 section = entry.section
                 items.add(SettingItem.CategoryHeader("simple-${entry.section.name}", when (entry.section) {
@@ -108,6 +113,15 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             SimpleSettingsPolicy.PROJECTION_PHONE -> items.add(SettingItem.SettingEntry(id,
                 R.string.fiorino_simple_pick_phone, "", descriptionResId = R.string.fiorino_simple_pick_phone_hint) {
                 ProjectionPhonePicker.show(this, explicit = true)
+            })
+            SimpleSettingsPolicy.USB_BLUETOOTH -> items.add(SettingItem.ToggleSettingEntry(id,
+                R.string.usb_bt_title, null, settings.usbBluetoothDongleEnabled,
+                descriptionOverride = UsbBtDongleManager.statusLine(this)) { on ->
+                settings.usbBluetoothDongleEnabled = on
+                // Re-arm wireless so the route (dongle or the unit's own Bluetooth) is chosen again.
+                if (!on) UsbBtDongleManager.stop("switched off in settings")
+                com.andrerinas.openheadunit.aap.AapService.applyWirelessSettings(this, startWireless = true)
+                updatePreferences()
             })
             SimpleSettingsPolicy.SPEED_VOLUME -> items.add(SettingItem.ToggleSettingEntry(id,
                 R.string.fiorino_speed_volume, R.string.fiorino_simple_speed_volume_hint,
@@ -430,6 +444,7 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
 
     override fun onStop() {
         AutoDiagnostics.removeListener(diagnosticsListener)
+        UsbBtDongleManager.removeStatusListener(usbBluetoothListener)
         testGeneration.incrementAndGet()
         testing = false
         try { testRecord?.stop() } catch (_: Exception) { }

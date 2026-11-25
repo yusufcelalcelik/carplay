@@ -3066,4 +3066,10 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("external-bt-zj-socket-transport", false)
         set(value) = prefs.edit().putBoolean("external-bt-zj-socket-transport", value).apply()
 
+    // Use a USB Bluetooth dongle, driven directly by this app, as the head unit's Bluetooth for
+    // wireless Android Auto. On by default; it only does anything while such a dongle is plugged in.
+    var usbBluetoothDongleEnabled: Boolean
+        get() = prefs.getBoolean("usb-bt-dongle-enabled", true)
+        set(value) = prefs.edit().putBoolean("usb-bt-dongle-enabled", value).apply()
+
 }
