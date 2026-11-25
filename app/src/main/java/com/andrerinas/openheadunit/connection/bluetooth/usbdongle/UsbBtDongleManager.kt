@@ -146,6 +146,14 @@ object UsbBtDongleManager {
                     BtDongleState.STOPPED -> {}
                 }
             }
+            override fun onSerialChannel(ch: RfcommChannel, peer: String) {
+                // Only a paired device can open this channel; Bluetooth pairing is the access control.
+                AppLog.i("UsbBT: $peer (${s.peerName(peer) ?: "unnamed"}) opened the serial debug console")
+                val backend = AppDebugConsoleBackend(a)
+                val session = DebugConsole.attach(ch, backend)
+                val prev = ch.onClose
+                ch.onClose = { prev?.invoke(); session.close(); backend.release(); AppLog.i("UsbBT: serial debug console closed") }
+            }
             override fun onAaChannel(ch: RfcommChannel, peer: String) {
                 val sink = aaSink
                 if (sink == null) { AppLog.w("UsbBT: phone opened the Android Auto channel but nothing is waiting for it; closing"); ch.close(); return }
@@ -208,7 +216,8 @@ class PrefsLinkKeyStore(context: Context) : LinkKeyStore {
     private val prefs = context.getSharedPreferences("usb_bt_dongle", Context.MODE_PRIVATE)
     override fun get(addr: String): ByteArray? = prefs.getString("key.$addr", null)?.substringBefore(':')?.let { Bytes.fromHex(it) }
     override fun put(addr: String, key: ByteArray, keyType: Int) {
-        prefs.edit().putString("key.$addr", Bytes.hex(key) + ":" + keyType).putString("last", addr).apply()
+        prefs.edit().putString("key.$addr", Bytes.hex(key) + ":" + keyType).apply()
     }
+    override fun setLastPeer(addr: String) { prefs.edit().putString("last", addr).apply() }
     override fun lastPeer(): String? = prefs.getString("last", null)
 }

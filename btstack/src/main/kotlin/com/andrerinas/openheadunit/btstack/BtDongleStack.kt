@@ -8,6 +8,8 @@ class BtDongleConfig(
     val classOfDevice: Int = 0x640420,
     val aaChannel: Int = 8,
     val hfpChannel: Int = 7,
+    /** RFCOMM channel of the Serial Port debug console. */
+    val sppChannel: Int = 9,
     /** 0x01 DisplayYesNo: pairs like a real car, the phone shows a 6 digit code which we confirm. */
     val ioCapability: Int = 0x01,
     val authRequirements: Int = 0x05,
@@ -19,6 +21,8 @@ interface BtDongleListener {
     fun onState(state: BtDongleState, detail: String)
     /** The phone opened the Android Auto RFCOMM channel. The listener owns its streams from here. */
     fun onAaChannel(ch: RfcommChannel, peer: String)
+    /** A paired device (a Mac, say) opened the Serial Port debug channel. Pairing is the only access control. */
+    fun onSerialChannel(ch: RfcommChannel, peer: String) { ch.close() }
 }
 
 /**
@@ -49,6 +53,7 @@ class BtDongleStack(
     private val records = listOf(
         SdpRecords.androidAutoWireless(0x00010001, config.aaChannel),
         SdpRecords.handsFree(0x00010002, config.hfpChannel),
+        SdpRecords.serialPort(0x00010003, config.sppChannel),
     )
     var localAddress: String = "?"
         private set
@@ -296,7 +301,6 @@ class BtDongleStack(
                 val key = p.copyOfRange(6, 22)
                 val type = Bytes.u8(p, 22)
                 store.put(addr, key, type)
-                phoneAddress = addr
                 log.log("PAIRING: bonded with $addr (${names[addr] ?: "unnamed"}), link key type $type saved")
                 setState(BtDongleState.PHONE_CONNECTED, "paired with ${names[addr] ?: addr}")
             }
@@ -367,8 +371,15 @@ class BtDongleStack(
             override fun onChannel(ch: RfcommChannel) {
                 log.log("STACK: ${acl.addr} connected to the Android Auto RFCOMM channel")
                 wakeJob?.cancel(); wakeAttempt = 0
+                phoneAddress = acl.addr; store.setLastPeer(acl.addr)
                 setState(BtDongleState.AA_CONNECTED, "Android Auto channel open")
                 listener.onAaChannel(ch, acl.addr)
+            }
+        }
+        services[config.sppChannel] = object : RfcommServer {
+            override fun onChannel(ch: RfcommChannel) {
+                log.log("STACK: ${acl.addr} (${names[acl.addr] ?: "unnamed"}) opened the serial debug console")
+                listener.onSerialChannel(ch, acl.addr)
             }
         }
         services[config.hfpChannel] = object : RfcommServer {
@@ -382,6 +393,7 @@ class BtDongleStack(
     }
 
     private fun startHfpOn(acl: Acl, ch: RfcommChannel) {
+        phoneAddress = acl.addr; store.setLastPeer(acl.addr)
         log.log("STACK: hands-free channel to ${acl.addr} is open, starting HFP")
         val hf = HfpHandsFree(ch, log) {
             setState(BtDongleState.PHONE_CONNECTED, "hands-free link up with ${names[acl.addr] ?: acl.addr}")

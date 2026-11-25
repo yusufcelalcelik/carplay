@@ -26,13 +26,17 @@ interface LinkKeyStore {
     fun put(addr: String, key: ByteArray, keyType: Int)
     /** The most recently bonded phone, the one to wake after a restart. */
     fun lastPeer(): String?
+    /** Marks [addr] as the phone to dial: set only once a peer proves it is one (opens hands-free or Android Auto). */
+    fun setLastPeer(addr: String) {}
 }
 
 class MemoryLinkKeyStore : LinkKeyStore {
     private val keys = LinkedHashMap<String, ByteArray>()
     override fun get(addr: String): ByteArray? = keys[addr]
-    override fun put(addr: String, key: ByteArray, keyType: Int) { keys.remove(addr); keys[addr] = key }
-    override fun lastPeer(): String? = keys.keys.lastOrNull()
+    private var last: String? = null
+    override fun put(addr: String, key: ByteArray, keyType: Int) { keys[addr] = key }
+    override fun lastPeer(): String? = last
+    override fun setLastPeer(addr: String) { last = addr }
 }
 
 object Hci {

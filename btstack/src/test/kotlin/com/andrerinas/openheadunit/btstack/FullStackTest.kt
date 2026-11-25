@@ -67,11 +67,13 @@ class FullStackTest {
     private val store = MemoryLinkKeyStore()
     private val aaStreams = LinkedBlockingQueue<RfcommChannel>()
     private var lastState = BtDongleState.STARTING
+    private val serialChannels = LinkedBlockingQueue<String>()
 
     private fun stack() = BtDongleStack(ctl, store, BtDongleConfig(), object : BtLog { override fun log(message: String) { logs.add(message) } },
         object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) { lastState = state }
             override fun onAaChannel(ch: RfcommChannel, peer: String) { aaStreams.add(ch) }
+            override fun onSerialChannel(ch: RfcommChannel, peer: String) { serialChannels.add(peer) }
         })
 
     private fun waitFor(what: String, cond: () -> Boolean) {
@@ -120,7 +122,8 @@ class FullStackTest {
         ctl.nextCommand(Hci.USER_CONFIRM_REPLY)
         ctl.event(Hci.EV_LINK_KEY_NOTIFICATION, BdAddr.toWire(phone) + ByteArray(16) { (it + 1).toByte() } + byteArrayOf(5))
         waitFor("key stored") { store.get(phone) != null }
-        assertEquals(phone, store.lastPeer())
+        // Bonding alone does not make a device the phone to dial (a Mac may bond too).
+        assertNull(store.lastPeer())
         waitFor("PHONE_CONNECTED") { lastState == BtDongleState.PHONE_CONNECTED }
     }
 
@@ -244,6 +247,26 @@ class FullStackTest {
         assertEquals(0x0D, rej[3 + 6].toInt())
     }
 
+    @Test fun macAndPhoneCanBeConnectedAtOnceAndMacGetsTheSerialConsole() {
+        bringUpAndPair()
+        val mac = "AA:BB:CC:DD:EE:01"; val macHandle = 2
+        ctl.event(Hci.EV_CONNECTION_REQUEST, BdAddr.toWire(mac) + byteArrayOf(0x0C, 0x01, 0x1A, 1))
+        ctl.nextCommand(Hci.ACCEPT_CONNECTION)
+        ctl.event(Hci.EV_CONNECTION_COMPLETE, byteArrayOf(0) + Bytes.putLe16(macHandle) + BdAddr.toWire(mac) + byteArrayOf(1, 0))
+        // Mac opens RFCOMM and the serial channel while the phone's link stays up
+        ctl.aclIn(macHandle, 1, L2cap.signal(L2cap.CONN_REQ, 1, Bytes.putLe16(3) + Bytes.putLe16(0x0050)))
+        var ourCid = -1
+        while (ourCid < 0) { val (c, p) = ctl.nextL2cap(); if (c == 1) for (sg in L2cap.parseSignals(p)) if (sg.code == L2cap.CONN_RSP && ourCid < 0) ourCid = Bytes.le16(sg.data, 0) }
+        ctl.aclIn(macHandle, 1, L2cap.signal(L2cap.CONF_REQ, 2, Bytes.putLe16(ourCid) + Bytes.putLe16(0) + L2cap.mtuOption(672)))
+        ctl.aclIn(macHandle, 1, L2cap.signal(L2cap.CONF_RSP, 1, Bytes.putLe16(ourCid) + Bytes.putLe16(0) + Bytes.putLe16(0)))
+        ctl.aclIn(macHandle, ourCid, RfcommFrames.encode(0, 1, RfcommFrames.SABM, true))
+        ctl.aclIn(macHandle, ourCid, RfcommFrames.encode(18, 1, RfcommFrames.SABM, true))   // channel 9 -> DLCI 18
+        waitFor("serial channel") { serialChannels.size == 1 }
+        assertEquals(mac, serialChannels.peek())
+        assertNull(aaStreams.peek())
+        assertTrue(logs.any { it.contains("opened the serial debug console") })
+    }
+
     @Test fun unknownPsmIsRefused() {
         bringUpAndPair()
         signal(L2cap.CONN_REQ, Bytes.putLe16(0x0019) + Bytes.putLe16(0x0050))
@@ -263,7 +286,7 @@ class FullStackTest {
     }
 
     @Test fun knownPhoneIsDialledAfterInit() {
-        store.put(phone, ByteArray(16) { 9 }, 5)
+        store.put(phone, ByteArray(16) { 9 }, 5); store.setLastPeer(phone)
         val s = stack(); s.start()
         val c = ctl.nextCommand(Hci.CREATE_CONNECTION, 8000)
         assertEquals(phone, BdAddr.fromWire(c, 3))

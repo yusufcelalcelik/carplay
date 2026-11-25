@@ -15,10 +15,39 @@ class FileLinkKeyStore(private val file: File) : LinkKeyStore {
     @Synchronized override fun get(addr: String): ByteArray? = props.getProperty(addr)?.substringBefore(':')?.let { Bytes.fromHex(it) }
     @Synchronized override fun put(addr: String, key: ByteArray, keyType: Int) {
         props.setProperty(addr, Bytes.hex(key) + ":" + keyType)
+        file.outputStream().use { props.store(it, "btstack link keys") }
+    }
+    @Synchronized override fun setLastPeer(addr: String) {
         props.setProperty("_last", addr); last = addr
         file.outputStream().use { props.store(it, "btstack link keys") }
     }
     @Synchronized override fun lastPeer(): String? = last
+}
+
+/** The harness's own log lines plus a fake generator, so the console can be exercised without an app. */
+class HarnessBackend(private val stack: () -> BtDongleStack?) : DebugConsoleBackend {
+    private val ring = java.util.ArrayDeque<String>()
+    private val subs = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    private val started = System.currentTimeMillis()
+    fun add(line: String) {
+        synchronized(ring) { ring.addLast(line); while (ring.size > 2000) ring.removeFirst() }
+        subs.forEach { it(line) }
+    }
+    init {
+        Thread({
+            var n = 0
+            while (true) { Thread.sleep(3000); add("%tT [fake] heartbeat #%d".format(Date(), ++n)) }
+        }, "fake-log").also { it.isDaemon = true }.start()
+    }
+    override fun status() = listOf(
+        "harness up ${(System.currentTimeMillis() - started) / 1000}s",
+        "bluetooth: ${stack()?.state} address ${stack()?.localAddress} phone ${stack()?.phoneAddress ?: "none"}",
+    )
+    override fun tail(n: Int) = synchronized(ring) { ring.toList().takeLast(n) }
+    override fun logcat(n: Int) = listOf("(no logcat on the Mac harness)")
+    override fun actions() = listOf("wake")
+    override fun action(name: String): String { stack()?.wakePhone(); return "wake requested" }
+    override fun subscribe(sink: (String) -> Unit): () -> Unit { subs.add(sink); return { subs.remove(sink) } }
 }
 
 private fun usage() {
@@ -52,10 +81,12 @@ fun main(args: Array<String>) {
     val logFile = File(a["log"] ?: "btdongle-harness.log")
     val fileOut = PrintWriter(logFile.outputStream().bufferedWriter(), true)
     val fmt = SimpleDateFormat("HH:mm:ss.SSS")
+    var backendRef: HarnessBackend? = null
     val log = object : BtLog {
         @Synchronized override fun log(message: String) {
             val line = "${fmt.format(Date())} $message"
             println(line); fileOut.println(line)
+            backendRef?.add(line)
         }
     }
     val wifi = AaWifiInfo(
@@ -67,6 +98,9 @@ fun main(args: Array<String>) {
     val store = FileLinkKeyStore(File(a["keys"] ?: "btdongle-keys.properties"))
     val ready = CountDownLatch(1)
     lateinit var stack: BtDongleStack
+    val stackRef = java.util.concurrent.atomic.AtomicReference<BtDongleStack?>()
+    val backend = HarnessBackend { stackRef.get() }
+    backendRef = backend
     stack = BtDongleStack(
         transport, store, BtDongleConfig(localName = a["name"] ?: "Fiorino Auto", connectHfp = a["no-hfp"] == null), log,
         object : BtDongleListener {
@@ -74,12 +108,17 @@ fun main(args: Array<String>) {
                 if (state == BtDongleState.READY) ready.countDown()
                 if (state == BtDongleState.FAILED) { log.log("HARNESS: FAILED, exiting"); Runtime.getRuntime().halt(2) }
             }
+            override fun onSerialChannel(ch: RfcommChannel, peer: String) {
+                log.log("HARNESS: $peer opened the serial debug console")
+                DebugConsole.attach(ch, backend)
+            }
             override fun onAaChannel(ch: RfcommChannel, peer: String) {
                 log.log("HARNESS: AA channel from $peer, answering with the dummy Wi-Fi details")
                 AaHandshakeServer(ch, wifi, log).start()
             }
         }
     )
+    stackRef.set(stack)
     stack.start()
     if (!ready.await(20, java.util.concurrent.TimeUnit.SECONDS)) { log.log("HARNESS: controller did not become ready in 20 s"); Runtime.getRuntime().halt(3) }
     log.log("HARNESS: SELFTEST OK - controller initialised and is discoverable and connectable as '${a["name"] ?: "Fiorino Auto"}' (${stack.localAddress})")

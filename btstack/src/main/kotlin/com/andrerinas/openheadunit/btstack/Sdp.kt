@@ -201,6 +201,19 @@ object SdpRecords {
         )
     )
 
+    /** Serial Port Profile, for the Bluetooth debug console. */
+    fun serialPort(handle: Long, channel: Int, name: String = "Fiorino Debug") = SdpRecord(
+        handle, name, mapOf(
+            Sdp.ATTR_HANDLE to Sdp.u32(handle),
+            Sdp.ATTR_CLASS_IDS to Sdp.seq(Sdp.uuid16(0x1101)),
+            Sdp.ATTR_PROTOCOLS to protocols(channel),
+            Sdp.ATTR_BROWSE to Sdp.seq(PUBLIC_BROWSE),
+            Sdp.ATTR_LANG_BASE to langBase,
+            Sdp.ATTR_PROFILES to Sdp.seq(Sdp.seq(Sdp.uuid16(0x1101), Sdp.u16(0x0102))),
+            Sdp.ATTR_NAME to De.Text(name),
+        )
+    )
+
     /** Hands-Free unit (the head-unit side of HFP 1.7) with no optional features. */
     fun handsFree(handle: Long, channel: Int, name: String = "Hands-Free") = SdpRecord(
         handle, name, mapOf(
