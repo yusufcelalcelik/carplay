@@ -1,0 +1,98 @@
+package com.andrerinas.openheadunit.btstack.harness
+
+import com.andrerinas.openheadunit.btstack.*
+import java.io.File
+import java.io.PrintWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Properties
+import java.util.concurrent.CountDownLatch
+
+/** Link keys in a properties file: `ADDR=hexkey:type`. */
+class FileLinkKeyStore(private val file: File) : LinkKeyStore {
+    private val props = Properties().also { if (file.exists()) file.inputStream().use { s -> it.load(s) } }
+    private var last: String? = props.getProperty("_last")
+    @Synchronized override fun get(addr: String): ByteArray? = props.getProperty(addr)?.substringBefore(':')?.let { Bytes.fromHex(it) }
+    @Synchronized override fun put(addr: String, key: ByteArray, keyType: Int) {
+        props.setProperty(addr, Bytes.hex(key) + ":" + keyType)
+        props.setProperty("_last", addr); last = addr
+        file.outputStream().use { props.store(it, "btstack link keys") }
+    }
+    @Synchronized override fun lastPeer(): String? = last
+}
+
+private fun usage() {
+    println("""
+        Fiorino Bluetooth dongle harness. Requires tools/btdongle/hci_bridge.py running.
+          --host H            bridge host (default 127.0.0.1)
+          --port P            bridge port (default 8777)
+          --name N            Bluetooth name to advertise (default "Fiorino Auto")
+          --ssid S --key K    Wi-Fi credentials handed to the phone (dummy is fine)
+          --bssid B           default 02:00:00:00:00:01
+          --ip A --wifi-port P  where the phone should open the projection session (default 192.168.49.1 5288)
+          --keys FILE         link key file (default btdongle-keys.properties)
+          --log FILE          log file (default btdongle-harness.log)
+          --dial ADDR         dial this phone (hands-free) instead of waiting
+          --no-hfp            never dial the phone
+          --scan SECONDS      run an inquiry for neighbours after init (proves the radio works)
+          --duration SECONDS  exit after this long (default: run until Ctrl-C)
+    """.trimIndent())
+}
+
+fun main(args: Array<String>) {
+    val a = HashMap<String, String>()
+    var i = 0
+    while (i < args.size) {
+        val k = args[i]
+        if (k == "--help" || k == "-h") { usage(); return }
+        if (k == "--no-hfp") { a["no-hfp"] = "1"; i++; continue }
+        a[k.removePrefix("--")] = args.getOrNull(i + 1) ?: ""
+        i += 2
+    }
+    val logFile = File(a["log"] ?: "btdongle-harness.log")
+    val fileOut = PrintWriter(logFile.outputStream().bufferedWriter(), true)
+    val fmt = SimpleDateFormat("HH:mm:ss.SSS")
+    val log = object : BtLog {
+        @Synchronized override fun log(message: String) {
+            val line = "${fmt.format(Date())} $message"
+            println(line); fileOut.println(line)
+        }
+    }
+    val wifi = AaWifiInfo(
+        a["ip"] ?: "192.168.49.1", (a["wifi-port"] ?: "5288").toInt(),
+        a["ssid"] ?: "DIRECT-xx-FiorinoTest", a["key"] ?: "testpass1234", a["bssid"] ?: "02:00:00:00:00:01"
+    )
+    log.log("HARNESS: log file ${logFile.absolutePath}; dummy Wi-Fi ssid=${wifi.ssid} ip=${wifi.ip}:${wifi.port}")
+    val transport = TcpHciTransport(a["host"] ?: "127.0.0.1", (a["port"] ?: "8777").toInt())
+    val store = FileLinkKeyStore(File(a["keys"] ?: "btdongle-keys.properties"))
+    val ready = CountDownLatch(1)
+    lateinit var stack: BtDongleStack
+    stack = BtDongleStack(
+        transport, store, BtDongleConfig(localName = a["name"] ?: "Fiorino Auto", connectHfp = a["no-hfp"] == null), log,
+        object : BtDongleListener {
+            override fun onState(state: BtDongleState, detail: String) {
+                if (state == BtDongleState.READY) ready.countDown()
+                if (state == BtDongleState.FAILED) { log.log("HARNESS: FAILED, exiting"); Runtime.getRuntime().halt(2) }
+            }
+            override fun onAaChannel(ch: RfcommChannel, peer: String) {
+                log.log("HARNESS: AA channel from $peer, answering with the dummy Wi-Fi details")
+                AaHandshakeServer(ch, wifi, log).start()
+            }
+        }
+    )
+    stack.start()
+    if (!ready.await(20, java.util.concurrent.TimeUnit.SECONDS)) { log.log("HARNESS: controller did not become ready in 20 s"); Runtime.getRuntime().halt(3) }
+    log.log("HARNESS: SELFTEST OK - controller initialised and is discoverable and connectable as '${a["name"] ?: "Fiorino Auto"}' (${stack.localAddress})")
+    a["scan"]?.toIntOrNull()?.let { secs ->
+        log.log("HARNESS: inquiry for $secs s (other Bluetooth devices in range)")
+        stack.inquirySink = { addr, cod, name -> log.log("SCAN: $addr class 0x%06x ${name ?: ""}".format(cod)) }
+        stack.inquiry(secs)
+        Thread.sleep(secs * 1000L + 2000)
+    }
+    a["dial"]?.let { log.log("HARNESS: dialling $it"); stack.wakePhone(it) }
+    val dur = a["duration"]?.toLongOrNull()
+    Runtime.getRuntime().addShutdownHook(Thread { log.log("HARNESS: shutting down"); fileOut.flush() })
+    if (dur != null) { Thread.sleep(dur * 1000); stack.stop(); Thread.sleep(800); return }
+    log.log("HARNESS: running. Pair from the phone now (Settings > Bluetooth > '${a["name"] ?: "Fiorino Auto"}'). Ctrl-C to stop.")
+    Thread.currentThread().join()
+}

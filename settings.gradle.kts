@@ -1,7 +1,7 @@
 import org.gradle.kotlin.dsl.maven
 import org.gradle.kotlin.dsl.repositories
 
-include(":app", ":contract", ":carplay-engine", ":carplay-lab", ":carplay-ui", ":companion")
+include(":app", ":btstack", ":contract", ":carplay-engine", ":carplay-lab", ":carplay-ui", ":companion")
 
 
 rootProject.name = "open-headunit"
