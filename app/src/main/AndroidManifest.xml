@@ -108,6 +108,8 @@
         android:maxSdkVersion="32"
         tools:ignore="ProtectedPermissions" />
 
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:name=".App"
         android:hardwareAccelerated="true"
@@ -514,6 +516,16 @@
             android:name=".connection.self.PermissionTrampolineActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:exported="false" />
+
+        <receiver android:name=".utils.ota.OtaInstallReceiver" android:exported="false" />
+        <service
+            android:name=".utils.ota.FiorinoAccessibilityService"
+            android:label="@string/fiorino_remote_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/fiorino_accessibility" />
+        </service>
 
         <provider android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

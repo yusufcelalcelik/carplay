@@ -52,7 +52,7 @@ android {
     // Which commit an APK was built from. versionName and versionCode do not move between two
     // candidates of the same fix, so they cannot identify a build; this can. A "-dirty" suffix
     // means the tree had uncommitted changes, which is the other thing worth knowing.
-    val gitDescription: String = try {
+    val gitDescription: String = providers.gradleProperty("fiorinoGitSha").orNull ?: try {
         fun git(vararg args: String): String {
             val process = ProcessBuilder(listOf("git") + args)
                 .directory(rootDir)
@@ -72,6 +72,12 @@ android {
     }
 
     println("Building from commit: $gitDescription")
+
+    // Fast dev build for the head unit (-PfiorinoUnitBuild): armeabi-v7a only, R8 shrink + resource
+    // shrink on a still-debuggable, debug-signed APK, so installs/OTA pushes are small and quick.
+    val unitBuild = providers.gradleProperty("fiorinoUnitBuild").isPresent
+    // Stamp that tells two builds of the same commit apart (OTA verification); 0 otherwise to keep caching.
+    val buildTimeMs: Long = if (unitBuild || providers.gradleProperty("fiorinoBuildStamp").isPresent) System.currentTimeMillis() else 0L
 
     sourceSets {
         getByName("main") {
@@ -103,12 +109,13 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         multiDexEnabled = true
         vectorDrawables.useSupportLibrary = true
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+        ndk { abiFilters += if (unitBuild) listOf("armeabi-v7a") else listOf("armeabi-v7a", "arm64-v8a") }
 
         // Store available locales in BuildConfig for runtime access
         // This is scanned at build time from values-XX directories
         buildConfigField("String", "AVAILABLE_LOCALES", "\"${availableLocales.joinToString(",")}\"")
         buildConfigField("String", "GIT_SHA", "\"$gitDescription\"")
+        buildConfigField("long", "BUILD_TIME_MS", "${buildTimeMs}L")
 
         externalNativeBuild {
             cmake {
@@ -198,7 +205,11 @@ android {
         }
 
         getByName("debug") {
-            // debugging setup
+            if (unitBuild) {
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-project.txt", "proguard-unit.pro")
+            }
         }
     }
 

@@ -128,4 +128,28 @@ class DebugServerTest {
         server.stop()
         assertFalse(server.running); assertFalse(LogRing.enabled)
     }
+
+    @Test fun `extension gets the body after the pin check`() {
+        var seen = ""
+        val ext = object : DebugExtension {
+            override fun handle(req: DebugRequest, input: java.io.InputStream): DebugResponse? {
+                if (req.path != "/ota/x") return null
+                seen = String(input.readNBytes(req.headers["content-length"]!!.toInt())) + req.query["name"]
+                return DebugResponse(200, "{\"ok\":true}")
+            }
+        }
+        val s = DebugServer(backend, pin, ext)
+        try {
+            assertTrue(s.start(0))
+            fun post(withPin: Boolean) = String(Socket("127.0.0.1", s.boundPort).use { c ->
+                c.soTimeout = 8000
+                c.getOutputStream().write("POST /ota/x?name=n HTTP/1.1\r\nHost: x\r\n${if (withPin) "X-Pin: $pin\r\n" else ""}Content-Length: 5\r\n\r\nhello".toByteArray())
+                c.getInputStream().readBytes()
+            })
+            assertTrue(post(false).startsWith("HTTP/1.1 403"))
+            assertEquals("", seen)
+            assertTrue(post(true).startsWith("HTTP/1.1 200"))
+            assertEquals("hellon", seen)
+        } finally { s.stop() }
+    }
 }

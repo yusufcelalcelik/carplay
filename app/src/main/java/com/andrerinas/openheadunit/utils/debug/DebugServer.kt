@@ -32,7 +32,7 @@ interface DebugBackend {
  * runs no shell and no caller-chosen command. Binds every interface (Wi-Fi station, hotspot and the
  * Wi-Fi Direct group `p2p-*`, including ones that appear after it started).
  */
-class DebugServer(private val backend: DebugBackend, private val pin: String) {
+class DebugServer(private val backend: DebugBackend, private val pin: String, private val extension: DebugExtension? = null) {
     companion object {
         const val PORT = 8765
         val ACTIONS = listOf("reconnect", "restart-wifi-direct", "transfer-logs", "adb-probe",
@@ -137,6 +137,10 @@ class DebugServer(private val backend: DebugBackend, private val pin: String) {
             if (name !in ACTIONS) return text(c, 404, "Unknown action. Known: ${ACTIONS.joinToString()}")
             val (ok, message) = backend.action(name, req.query)
             return reply(c, 200, "application/json; charset=utf-8", DebugHttp.Json.render(mapOf("action" to name, "ok" to ok, "message" to message)))
+        }
+        extension?.let { ext ->
+            c.soTimeout = 60_000 // uploads stream a large body
+            ext.handle(req, c.getInputStream())?.let { return reply(c, it.code, it.type, it.body) }
         }
         if (req.method != "GET" && req.method != "HEAD") return text(c, 405, "GET only", "Allow: GET\r\n")
         when (path) {

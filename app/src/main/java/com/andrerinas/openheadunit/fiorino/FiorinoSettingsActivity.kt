@@ -211,6 +211,13 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             if (on && !DebugControl.running) ToastUtils.showToast(this, "Wi-Fi hata ayıklama açılamadı. Port kullanımda olabilir.", Toast.LENGTH_LONG, force = true)
             updatePreferences()
         })
+        advanced.add(SettingItem.ToggleSettingEntry("otaUpdate", R.string.fiorino_ota, R.string.fiorino_ota_help,
+            settings.fiorinoOta) { on -> settings.fiorinoOta = on; updatePreferences() })
+        advanced.add(SettingItem.SettingEntry("otaAccessibility", R.string.fiorino_ota_accessibility,
+            if (com.andrerinas.openheadunit.utils.ota.OtaManager.accessibilityEnabled(this)) "Açık" else "Kapalı — dokunup açın") {
+            try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            catch (e: Exception) { ToastUtils.showToast(this, "Erişilebilirlik ayarları açılamadı", Toast.LENGTH_LONG, force = true) }
+        })
         advanced.add(SettingItem.ToggleSettingEntry("screenLog", R.string.fiorino_screen_log, R.string.fiorino_screen_log_help,
             settings.fiorinoScreenLog) { on ->
             settings.fiorinoScreenLog = on
