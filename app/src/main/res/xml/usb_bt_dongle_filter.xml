@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    USB Bluetooth controllers only: the standard HCI interface (wireless controller 0xE0, RF 0x01,
+    Bluetooth 0x01). Deliberately separate from usb_device_filter.xml, which belongs to wired Android
+    Auto and is mirrored by UsbManifestFilter; no phone presents this interface.
+-->
+<resources>
+    <usb-device class="224" subclass="1" protocol="1" />
+</resources>

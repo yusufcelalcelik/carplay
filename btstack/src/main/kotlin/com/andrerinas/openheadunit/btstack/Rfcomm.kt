@@ -138,7 +138,8 @@ class RfcommChannel(
             if (len == 0) return 0
             if (eof) return -1
             if (cur == null || pos >= cur!!.size) {
-                val next = rx.poll(timeoutMs, TimeUnit.MILLISECONDS)
+                // timeoutMs <= 0 blocks until data or close, like a Bluetooth socket.
+                val next = if (timeoutMs <= 0) rx.take() else rx.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 if (next == null) throw java.net.SocketTimeoutException("rfcomm read timeout")
                 if (next === EOF || (next.isEmpty() && closed)) { eof = true; return -1 }
                 cur = next; pos = 0

@@ -45,7 +45,7 @@ class BtDongleStack(
     private val links = HashMap<Int, Acl>()
     private val byAddr = HashMap<String, Acl>()
     private val pendingOutgoing = HashSet<String>()
-    private val names = HashMap<String, String>()
+    private val names = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val records = listOf(
         SdpRecords.androidAutoWireless(0x00010001, config.aaChannel),
         SdpRecords.handsFree(0x00010002, config.hfpChannel),
@@ -61,6 +61,9 @@ class BtDongleStack(
     private var wakeAttempt = 0
     /** Receives scan results while an inquiry runs (harness). */
     var inquirySink: ((addr: String, cod: Int, name: String?) -> Unit)? = null
+
+    /** The phone's Bluetooth name once the stack has asked for it. Safe from any thread. */
+    fun peerName(addr: String): String? = names[addr]
 
     // ------------------------------------------------------------------ lifecycle
 

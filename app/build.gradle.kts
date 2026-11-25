@@ -253,6 +253,9 @@ android {
 }
 
 dependencies {
+    // Pure JVM Bluetooth host stack for the USB dongle (also runs on a Mac against a real dongle).
+    implementation(project(":btstack"))
+
     // Conscrypt (Flavor specific: 2.6.1 for Playstore 16KB alignment; 2.5.3 for Github minSdk 16)
     "playstoreImplementation"("org.conscrypt:conscrypt-android:2.6.1")
     "githubImplementation"("org.conscrypt:conscrypt-android:2.5.3")

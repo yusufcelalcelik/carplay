@@ -11,6 +11,7 @@ object SimpleSettingsPolicy {
 
     const val WIRELESS_METHOD = "wirelessMethod"
     const val PROJECTION_PHONE = "projectionPhone"
+    const val USB_BLUETOOTH = "usbBluetooth"
     const val SPEED_VOLUME = "speedVolume"
     const val SPEECH_DUCKING = "speechDucking"
     const val MIC_TEST = "micTest"
@@ -24,10 +25,13 @@ object SimpleSettingsPolicy {
     const val MAX_SOUND_ENTRIES = 3
     const val MAX_DISPLAY_ENTRIES = 2
 
-    /** [diagnosticLoggingAvailable]: the "Teşhis kaydı" switch only exists when its setting does. */
-    fun entries(diagnosticLoggingAvailable: Boolean): List<Entry> = buildList {
+    /** [usbBluetoothDonglePresent]: the "USB Bluetooth" row only exists with a dongle plugged in.
+     *  [diagnosticLoggingAvailable]: the "Teşhis kaydı" switch only exists when its setting does. */
+    fun entries(diagnosticLoggingAvailable: Boolean, usbBluetoothDonglePresent: Boolean = false): List<Entry> = buildList {
         add(Entry(WIRELESS_METHOD, Section.CONNECTION))
         add(Entry(PROJECTION_PHONE, Section.CONNECTION))
+        // Only while a USB Bluetooth dongle is plugged in: the row is its on/off switch and status line.
+        if (usbBluetoothDonglePresent) add(Entry(USB_BLUETOOTH, Section.CONNECTION))
         add(Entry(SPEED_VOLUME, Section.SOUND))
         add(Entry(SPEECH_DUCKING, Section.SOUND))
         add(Entry(MIC_TEST, Section.SOUND))
