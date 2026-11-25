@@ -119,7 +119,7 @@ class AaWifiInfo(val ip: String, val port: Int, val ssid: String, val key: Strin
  * credentials, then logging whatever the phone reports. The app does not use this; it hands the
  * RFCOMM streams to its own handshake manager, which owns the real credentials.
  */
-class AaHandshakeServer(private val ch: BtChannel, private val wifi: AaWifiInfo, private val log: BtLog) {
+class AaHandshakeServer(private val ch: BtChannel, private val wifi: AaWifiInfo, private val log: BtLog, private val onStartResponse: (() -> Unit)? = null) {
     private val buf = ByteArrayOutputStream()
     @Volatile var phoneAskedForInfo = false
     @Volatile var reachedStatus: Int? = null
@@ -146,6 +146,7 @@ class AaHandshakeServer(private val ch: BtChannel, private val wifi: AaWifiInfo,
                     log.log("AA: phone asked for Wi-Fi credentials; answering ssid=${wifi.ssid}")
                     send(AaType.INFO_RESPONSE, AaMessages.infoResponse(wifi.ssid, wifi.key, wifi.bssid))
                 }
+                AaType.START_RESPONSE -> onStartResponse?.invoke()
                 AaType.PING_REQUEST -> { log.log("AA: -> PingResponse (echo)"); ch.write(AaFraming.frame(AaType.PING_RESPONSE, payload)) }
                 AaType.CONNECT_STATUS -> {
                     val st = (MiniProto.parse(payload).firstOrNull { it.number == 1 } as? MiniProto.Field.Varint)?.value?.toInt() ?: 0

@@ -111,6 +111,8 @@ class RfcommChannel(
     /** Called on the stack thread when bytes arrive; also feeds the blocking [input]. */
     override var onData: ((ByteArray) -> Unit)? = null
     override var onClose: (() -> Unit)? = null
+    /** The stack's own close hook (the app owns [onClose]); runs on the stack thread. */
+    internal var onClosedInternal: (() -> Unit)? = null
 
     internal fun deliver(data: ByteArray) {
         rx.add(data)
@@ -121,6 +123,7 @@ class RfcommChannel(
         if (closed) return
         closed = true
         rx.add(EOF)
+        onClosedInternal?.invoke()
         onClose?.invoke()
     }
 
@@ -183,6 +186,7 @@ class RfcommMux(
     }
 
     var initiator = false
+    private val frameLimiter = LogLimiter(20)
     private var muxUp = false
     private val dlcs = HashMap<Int, RfcommChannel>()
     private val creditPlanned = HashSet<Int>() // dlcis whose PN negotiated credit-based flow
@@ -235,7 +239,7 @@ class RfcommMux(
 
     private fun sendUih(dlci: Int, data: ByteArray, credits: Int? = null) {
         val frame = RfcommFrames.encode(dlci, crForCommand(), RfcommFrames.UIH, credits != null, data, credits)
-        log.log("RFCOMM $peer: TX DLCI $dlci ${data.size}B credits=${credits ?: "-"} txCredits=${dlcs[dlci]?.txCredits} frame=${Bytes.hex(frame.copyOf(minOf(frame.size, 40)))}")
+        if (BtDebug.frameLog) frameLimiter.log(log) { "RFCOMM $peer: TX DLCI $dlci ${data.size}B credits=${credits ?: "-"} txCredits=${dlcs[dlci]?.txCredits} frame=${Bytes.hex(frame.copyOf(minOf(frame.size, 40)))}" }
         l2cap.send(frame)
     }
 
@@ -266,7 +270,7 @@ class RfcommMux(
     }
 
     override fun onData(ch: L2capChannel, data: ByteArray) {
-        log.log("RFCOMM $peer: L2CAP in ${data.size}B ${Bytes.hex(data.copyOf(minOf(data.size, 32)))}")
+        if (BtDebug.frameLog) frameLimiter.log(log) { "RFCOMM $peer: L2CAP in ${data.size}B ${Bytes.hex(data.copyOf(minOf(data.size, 32)))}" }
         val f = RfcommFrames.decode(data) { it in creditPlanned } ?: run {
             log.log("RFCOMM $peer: dropped malformed frame ${Bytes.hex(data)}"); return
         }
@@ -412,7 +416,7 @@ class RfcommMux(
     }
 
     private fun onData(f: RfcommFrames.Frame) {
-        log.log("RFCOMM $peer: RX DLCI ${f.dlci} ${f.data.size}B credits=${f.credits ?: "-"} data=${Bytes.hex(f.data.copyOf(minOf(f.data.size, 32)))}")
+        if (BtDebug.frameLog) frameLimiter.log(log) { "RFCOMM $peer: RX DLCI ${f.dlci} ${f.data.size}B credits=${f.credits ?: "-"} data=${Bytes.hex(f.data.copyOf(minOf(f.data.size, 32)))}" }
         val ch = dlcs[f.dlci]
         if (ch == null || !ch.opened) { sendFrame(f.dlci, RfcommFrames.DM, false); return }
         if (f.credits != null) { ch.txCredits += f.credits; flush(ch) }

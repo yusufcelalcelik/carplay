@@ -65,8 +65,11 @@ private fun usage() {
           --no-hfp            never dial the phone (same as --wake none)
           --no-hfp-record     do not publish the Hands-Free SDP record / RFCOMM channel 7, and drop the Telephony
                               bit from the class of device (0x240420 instead of 0x640420)
-          --wake MODE         hfp (dial + hands-free link, default) | acl (dial, authenticate, encrypt, open no
-                              profile, keep the link up) | none
+          --wake MODE         hfp (dial + hands-free link, default) | hfp-until-aa (as hfp, but close the
+                              hands-free channel once Android Auto is under way; re-offered when AA ends) |
+                              acl (dial, authenticate, encrypt, open no profile; the phone ignores this) | none
+          --drop-hfp-at W     for hfp-until-aa: aa (when the AA channel opens, default) | wifistart (on WifiStartResponse)
+          --frame-log         log every RFCOMM frame as hex (rate limited to 20 lines/s; off by default)
           --cod HEX           override the class of device, e.g. 240420
           --scan SECONDS      run an inquiry for neighbours after init (proves the radio works)
           --duration SECONDS  exit after this long (default: run until Ctrl-C)
@@ -80,6 +83,7 @@ fun main(args: Array<String>) {
         val k = args[i]
         if (k == "--help" || k == "-h") { usage(); return }
         if (k == "--no-hfp") { a["no-hfp"] = "1"; i++; continue }
+        if (k == "--frame-log") { BtDebug.frameLog = true; i++; continue }
         if (k == "--no-hfp-record") { a["no-hfp-record"] = "1"; i++; continue }
         a[k.removePrefix("--")] = args.getOrNull(i + 1) ?: ""
         i += 2
@@ -113,7 +117,8 @@ fun main(args: Array<String>) {
             localName = a["name"] ?: "Fiorino Auto",
             connectHfp = a["no-hfp"] == null,
             advertiseHfp = a["no-hfp-record"] == null,
-            wakeMode = when (a["wake"]?.lowercase()) { null, "hfp" -> WakeMode.HFP; "acl" -> WakeMode.ACL_ONLY; "none" -> WakeMode.NONE; else -> { println("unknown --wake ${a["wake"]}"); return } },
+            wakeMode = when (a["wake"]?.lowercase()) { null, "hfp" -> WakeMode.HFP; "acl" -> WakeMode.ACL_ONLY; "hfp-until-aa" -> WakeMode.HFP_UNTIL_AA; "none" -> WakeMode.NONE; else -> { println("unknown --wake ${a["wake"]}"); return } },
+            dropHfpAt = when (a["drop-hfp-at"]?.lowercase()) { null, "aa" -> DropHfpAt.AA_CHANNEL; "wifistart" -> DropHfpAt.WIFI_START; else -> { println("unknown --drop-hfp-at ${a["drop-hfp-at"]}"); return } },
             classOfDeviceOverride = a["cod"]?.toInt(16),
         ), log,
         object : BtDongleListener {
@@ -127,7 +132,9 @@ fun main(args: Array<String>) {
             }
             override fun onAaChannel(ch: BtChannel, peer: String) {
                 log.log("HARNESS: AA channel from $peer, answering with the dummy Wi-Fi details")
-                AaHandshakeServer(ch, wifi, log).start()
+                AaHandshakeServer(ch, wifi, log) {
+                    if (a["wake"]?.lowercase() == "hfp-until-aa" && a["drop-hfp-at"]?.lowercase() == "wifistart") stackRef.get()?.releaseHfp("WifiStartResponse received")
+                }.start()
             }
         }
     )

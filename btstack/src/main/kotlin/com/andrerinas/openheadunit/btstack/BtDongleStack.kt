@@ -18,6 +18,8 @@ class BtDongleStack(
         var outboundFlow = false
         var hfp: HfpHandsFree? = null
         var hfpStarted = false
+        /** The open hands-free channel, while there is one (HFP_UNTIL_AA closes it again). */
+        var hfpCh: RfcommChannel? = null
     }
 
     private val hci = HciCore(transport, exec, log, ::onHciEvent, ::onL2cap, ::onTransportClosed)
@@ -30,7 +32,7 @@ class BtDongleStack(
     private var pairingWatchdog: Cancelable? = null
     private val records = listOfNotNull(
         SdpRecords.androidAutoWireless(0x00010001, config.aaChannel),
-        if (config.advertiseHfp) SdpRecords.handsFree(0x00010002, config.hfpChannel) else null,
+        if (config.effectiveAdvertiseHfp) SdpRecords.handsFree(0x00010002, config.hfpChannel) else null,
         SdpRecords.serialPort(0x00010003, config.sppChannel),
     )
     override var localAddress: String = "?"
@@ -41,7 +43,9 @@ class BtDongleStack(
         private set
     private var stopped = false
     private var wakeJob: Cancelable? = null
-    private var wakeAttempt = 0
+    private val wakeBackoff = WakeBackoff()
+    private var lastWakeAt = 0L
+    private var wakeThrottleLogged = false
     /** Receives scan results while an inquiry runs (harness). */
     var inquirySink: ((addr: String, cod: Int, name: String?) -> Unit)? = null
 
@@ -113,7 +117,7 @@ class BtDongleStack(
         val out = java.io.ByteArrayOutputStream()
         val name = config.localName.toByteArray(Charsets.UTF_8).let { if (it.size > 40) it.copyOf(40) else it }
         out.write(name.size + 1); out.write(0x09); out.write(name)
-        if (config.advertiseHfp) { out.write(1 + 2 * 1); out.write(0x03); out.write(Bytes.putLe16(SdpRecords.HFP_HF)) }
+        if (config.effectiveAdvertiseHfp) { out.write(1 + 2 * 1); out.write(0x03); out.write(Bytes.putLe16(SdpRecords.HFP_HF)) }
         out.write(17); out.write(0x07); out.write(SdpRecords.AA_UUID.bytes.reversedArray())
         val b = ByteArray(240)
         val d = out.toByteArray()
@@ -231,6 +235,7 @@ class BtDongleStack(
                     return
                 }
                 val acl = Acl(handle, addr, !wasOutgoing)
+                if (!wasOutgoing) phoneIsNear("$addr connected to us")
                 acl.l2 = L2capLink(handle, addr, hci, log)
                 acl.l2.registerServer(L2cap.PSM_SDP) { SdpServer({ records }, log, addr) }
                 acl.l2.registerServer(L2cap.PSM_RFCOMM) { ch -> newRfcommMux(acl, ch, false) }
@@ -373,10 +378,14 @@ class BtDongleStack(
         services[config.aaChannel] = object : RfcommServer {
             override fun onChannel(ch: RfcommChannel) {
                 log.log("STACK: ${acl.addr} connected to the Android Auto RFCOMM channel")
-                wakeJob?.cancel(); wakeAttempt = 0
+                wakeJob?.cancel(); wakeBackoff.reset()
                 phoneAddress = acl.addr; store.setLastPeer(acl.addr)
                 setState(BtDongleState.AA_CONNECTED, "Android Auto channel open")
                 listener.onAaChannel(ch, acl.addr)
+                if (config.effectiveWakeMode == WakeMode.HFP_UNTIL_AA) {
+                    if (config.dropHfpAt == DropHfpAt.AA_CHANNEL) dropHfp(acl, "the phone opened the Android Auto channel")
+                    ch.onClosedInternal = { reofferHfp(acl) }
+                }
             }
         }
         services[config.sppChannel] = object : RfcommServer {
@@ -385,7 +394,7 @@ class BtDongleStack(
                 listener.onSerialChannel(ch, acl.addr)
             }
         }
-        if (config.advertiseHfp) services[config.hfpChannel] = object : RfcommServer {
+        if (config.effectiveAdvertiseHfp) services[config.hfpChannel] = object : RfcommServer {
             override fun onChannel(ch: RfcommChannel) = startHfpOn(acl, ch)
         }
         val mux = RfcommMux(acl.addr, ch, exec, services, log)
@@ -399,6 +408,8 @@ class BtDongleStack(
         if (isPhone(acl.addr) || acl.addr == phoneAddress) { phoneAddress = acl.addr; store.setLastPeer(acl.addr) }
         else log.log("STACK: ${acl.addr} is not a phone (class 0x%06x); not remembering it as the phone to dial".format(peerCod[acl.addr] ?: 0))
         log.log("STACK: hands-free channel to ${acl.addr} is open, starting HFP")
+        acl.hfpCh = ch
+        ch.onClosedInternal = { if (acl.hfpCh === ch) acl.hfpCh = null }
         val hf = HfpHandsFree(ch, log) {
             setState(BtDongleState.PHONE_CONNECTED, "hands-free link up with ${names[acl.addr] ?: acl.addr}")
         }
@@ -408,9 +419,13 @@ class BtDongleStack(
 
     // ------------------------------------------------------------------ dialling the phone
 
-    private fun nextWakeDelay(): Long {
-        wakeAttempt++
-        return when { wakeAttempt <= 3 -> 8_000L; wakeAttempt <= 8 -> 20_000L; else -> 45_000L }
+    /** 10 s, 20 s, 40 s ... capped at 5 min; reset by any phone-initiated connection or the AA channel opening. */
+    private fun nextWakeDelay(): Long = wakeBackoff.next().also { log.log("STACK: next wake attempt in ${it / 1000}s (attempt ${wakeBackoff.attempts})") }
+
+    /** The phone reached us on its own, so it is near: the schedule starts over. */
+    private fun phoneIsNear(why: String) {
+        if (wakeBackoff.attempts > 0) log.log("STACK: $why; wake backoff reset")
+        wakeBackoff.reset(); wakeThrottleLogged = false
     }
 
     private fun scheduleWake(delayMs: Long) {
@@ -421,8 +436,18 @@ class BtDongleStack(
 
     /** Dials the last bonded phone (or [addr]) and opens the hands-free link. Safe from any thread. */
     override fun wakePhone(addr: String?) { exec.post {
-        if (addr != null) phoneAddress = addr
-        wakeAttempt = 0
+        if (addr != null) {
+            // Named by the caller (user, harness): do it now and start the schedule over.
+            phoneAddress = addr
+            wakeBackoff.reset()
+        } else {
+            // The app's automatic poke asks repeatedly: honour it no faster than the backoff schedule.
+            val wait = lastWakeAt + wakeBackoff.current() - System.currentTimeMillis()
+            if (lastWakeAt != 0L && wait > 0) {
+                if (!wakeThrottleLogged) { wakeThrottleLogged = true; log.log("STACK: wake request held back, the phone was dialled recently (backoff ${wakeBackoff.current() / 1000}s, ${wait / 1000}s left)") }
+                return@post
+            }
+        }
         wakeNow()
     } }
 
@@ -442,7 +467,8 @@ class BtDongleStack(
             return
         }
         if (!pendingOutgoing.add(addr)) return
-        log.log("STACK: dialling phone $addr to bring up hands-free (attempt ${wakeAttempt + 1})")
+        lastWakeAt = System.currentTimeMillis(); wakeThrottleLogged = false
+        log.log("STACK: dialling phone $addr (attempt ${wakeBackoff.attempts + 1}, ${config.effectiveWakeMode})")
         hci.command(
             Hci.CREATE_CONNECTION,
             Bytes.concat(BdAddr.toWire(addr), Bytes.putLe16(0xCC18), byteArrayOf(1, 0), Bytes.putLe16(0), byteArrayOf(1))
@@ -490,6 +516,24 @@ class BtDongleStack(
                 override fun onClosed(c: L2capChannel, reason: String) { mux?.onClosed(c, reason) }
             })
         })
+    }
+
+    /** HFP_UNTIL_AA: closes the hands-free DLC only; the multiplexer, link and AA channel stay. */
+    private fun dropHfp(acl: Acl, why: String) {
+        val c = acl.hfpCh ?: return
+        log.log("STACK: $why; closing the hands-free channel to ${acl.addr} so calls are not routed here")
+        acl.hfpCh = null
+        c.close()
+    }
+
+    override fun releaseHfp(reason: String) { exec.post { links.values.toList().forEach { dropHfp(it, reason) } } }
+
+    /** The AA channel closed but the link is still up: offer hands-free again so the phone can start AA once more. */
+    private fun reofferHfp(acl: Acl) {
+        if (stopped || links[acl.handle] !== acl || acl.hfpCh != null) return
+        log.log("STACK: Android Auto channel to ${acl.addr} closed, link still up; offering hands-free again")
+        acl.hfpStarted = false
+        exec.postDelayed(1000) { if (!stopped && links[acl.handle] === acl && acl.hfpCh == null) onOutboundSecure(acl) }
     }
 
     /**

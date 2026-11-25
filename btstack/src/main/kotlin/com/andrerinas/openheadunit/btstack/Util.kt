@@ -96,3 +96,40 @@ class ThreadStackExecutor(name: String = "btstack") : StackExecutor {
     override fun isStackThread(): Boolean = Thread.currentThread() === thread
     fun shutdown() { pool.shutdownNow() }
 }
+
+/** Developer switches of the stack. Everything here defaults to quiet. */
+object BtDebug {
+    /** Per-frame RFCOMM hex logging (TX, RX, L2CAP in). Off unless a developer turns it on (harness `--frame-log`). */
+    @Volatile var frameLog = false
+}
+
+/** Lets at most [perSecond] lines through per second and says how many were suppressed. */
+class LogLimiter(private val perSecond: Int = 20, private val now: () -> Long = System::currentTimeMillis) {
+    private var windowStart = 0L
+    private var count = 0
+    private var dropped = 0
+    /** Runs [emit] with the line unless the budget is spent; the first line of a new window reports the drops. */
+    @Synchronized fun log(log: BtLog, line: () -> String) {
+        val t = now()
+        if (t - windowStart >= 1000) {
+            windowStart = t; count = 0
+            if (dropped > 0) { log.log("(frame log: $dropped lines suppressed by the rate limit)"); dropped = 0 }
+        }
+        if (count < perSecond) { count++; log.log(line()) } else dropped++
+    }
+}
+
+/** Delay between dialling attempts toward an absent phone: doubles from [minMs] up to [maxMs]; [reset] on contact. */
+class WakeBackoff(private val minMs: Long = 10_000, private val maxMs: Long = 300_000) {
+    var attempts = 0
+        private set
+    /** The delay to use before the next automatic attempt, advancing the schedule. */
+    fun next(): Long {
+        val d = minOf(maxMs, minMs shl minOf(attempts, 20))
+        attempts++
+        return d
+    }
+    /** The delay [next] would return, without advancing. */
+    fun current(): Long = minOf(maxMs, minMs shl minOf(attempts, 20))
+    fun reset() { attempts = 0 }
+}

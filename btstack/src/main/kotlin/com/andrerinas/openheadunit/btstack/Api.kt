@@ -37,6 +37,8 @@ interface BtStack {
     fun stop()
     /** Dials the last bonded phone (or [addr]) and opens the hands-free link. */
     fun wakePhone(addr: String?)
+    /** Closes the hands-free channel (that DLC only; the link and the Android Auto channel stay). For [DropHfpAt.WIFI_START]. */
+    fun releaseHfp(reason: String)
     fun peerName(addr: String): String?
 }
 
@@ -65,11 +67,15 @@ class BtDongleConfig(
     val advertiseHfp: Boolean = true,
     /** How the phone is woken when it is known but away. */
     val wakeMode: WakeMode = WakeMode.HFP,
+    /** For [WakeMode.HFP_UNTIL_AA]: when the hands-free channel is closed again. */
+    val dropHfpAt: DropHfpAt = DropHfpAt.AA_CHANNEL,
     /** Overrides the class of device; null picks [defaultClassOfDevice] for [advertiseHfp]. */
     val classOfDeviceOverride: Int? = null,
 ) {
     /** The class of device written to the controller. */
-    val effectiveClassOfDevice: Int get() = classOfDeviceOverride ?: defaultClassOfDevice(advertiseHfp)
+    /** [WakeMode.HFP_UNTIL_AA] needs the phone to find and use our hands-free record, so it forces it on. */
+    val effectiveAdvertiseHfp: Boolean get() = advertiseHfp || effectiveWakeMode == WakeMode.HFP_UNTIL_AA
+    val effectiveClassOfDevice: Int get() = classOfDeviceOverride ?: defaultClassOfDevice(effectiveAdvertiseHfp)
     val effectiveWakeMode: WakeMode get() = if (connectHfp) wakeMode else WakeMode.NONE
 
     companion object {
@@ -84,11 +90,19 @@ class BtDongleConfig(
     }
 }
 
+enum class DropHfpAt { AA_CHANNEL, WIFI_START }
+
 enum class WakeMode {
     /** Dial the phone and open the hands-free service level connection. */
     HFP,
-    /** Dial the phone, authenticate and encrypt, open no profile: only keep the ACL up. */
+    /** Dial the phone, authenticate and encrypt, open no profile: only keep the ACL up. Gearhead ignores this. */
     ACL_ONLY,
+    /**
+     * Like [HFP], but the hands-free channel is closed again (DISC on its DLCI only; the multiplexer, the ACL link
+     * and the Android Auto channel stay) once Android Auto is under way, so calls are never routed here. It is
+     * offered again when the Android Auto channel closes while the link is still up.
+     */
+    HFP_UNTIL_AA,
     /** Never dial. */
     NONE,
 }

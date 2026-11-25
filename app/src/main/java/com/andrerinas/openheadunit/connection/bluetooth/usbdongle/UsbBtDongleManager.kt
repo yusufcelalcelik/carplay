@@ -119,6 +119,15 @@ object UsbBtDongleManager {
         }
     }
 
+    /** Removes [sink] only if it is still the registered one: a closing carrier must not unarm its successor. */
+    fun clearAaSink(sink: (BtChannel, String, String?) -> Unit) {
+        synchronized(parkLock) { if (aaSink === sink) aaSink = null }
+    }
+
+    /** When the phone last opened the Android Auto channel (SystemClock.elapsedRealtime), or null. */
+    @Volatile var aaChannelOpenedAt: Long? = null
+        private set
+
     private class Parked(val channel: BtChannel, val peer: String, val name: String?, val at: Long)
     private val parkLock = Any()
     private var parked: Parked? = null
@@ -128,14 +137,18 @@ object UsbBtDongleManager {
     @Volatile private var lastPermissionRequestAt = 0L
     @Volatile private var wakeWaitingForStack = false
 
-    fun wake() {
+    /**
+     * Dials the phone. The stack spaces automatic wakes out (10 s doubling to 5 min while the phone is away);
+     * [force] (the user's WiFi button) names the phone, which dials at once and restarts that schedule.
+     */
+    fun wake(force: Boolean = false) {
         val s = stack
         if (s == null) {
             wakeWaitingForStack = true
             AppLog.i("UsbBT: wake deferred, the dongle stack is not running yet (status $status)")
             return
         }
-        s.wakePhone(null)
+        s.wakePhone(if (force) s.phoneAddress else null)
     }
 
     /** Called when the UI resumes or the dongle is re-attached: re-asks for USB permission, rate-limited. */
@@ -216,9 +229,10 @@ object UsbBtDongleManager {
         lateinit var s: BtStack
         s = BtStackLoader.create(a, transport, store, BtDongleConfig(
             localName = bluetoothName(a),
-            // Calls on the unit's own CAR-KIT module: no hands-free record, wake by keeping the link up only.
-            advertiseHfp = !Settings(a).usbDongleCallsOnCarKit,
-            wakeMode = if (Settings(a).usbDongleCallsOnCarKit) WakeMode.ACL_ONLY else WakeMode.HFP,
+            // Calls on the unit's own CAR-KIT module: Gearhead needs a hands-free link to start wireless AA, so it is
+            // offered only until the AA channel opens, then closed again (never any call audio here).
+            wakeMode = if (Settings(a).usbDongleCallsOnCarKit) WakeMode.HFP_UNTIL_AA else WakeMode.HFP,
+            dropHfpAt = DropHfpAt.AA_CHANNEL,
         ), log, object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) {
                 phoneName = store.lastPeer()?.let { s.peerName(it) }
@@ -247,6 +261,7 @@ object UsbBtDongleManager {
                 ch.onClose = { prev?.invoke(); session.close(); backend.release(); AppLog.i("UsbBT: serial debug console closed") }
             }
             override fun onAaChannel(ch: BtChannel, peer: String) {
+                aaChannelOpenedAt = android.os.SystemClock.elapsedRealtime()
                 val sink = aaSink
                 if (sink == null) {
                     // Nothing armed (Cancel pressed, mode stopped, restart): keep the channel and bring the path up.

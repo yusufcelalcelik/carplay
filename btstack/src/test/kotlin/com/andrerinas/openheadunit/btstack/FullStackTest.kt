@@ -323,4 +323,44 @@ class FullStackTest {
         Thread.sleep(3600)
         assertFalse(ctl.commands.toList().any { Bytes.le16(it, 0) == Hci.CREATE_CONNECTION })
     }
+
+    @Test fun automaticWakeRequestsAreHeldBackByTheBackoffButNamedOnesGoThrough() {
+        store.put(phone, ByteArray(16) { 9 }, 5); store.setLastPeer(phone)
+        val s = stack(); s.start()
+        ctl.nextCommand(Hci.CREATE_CONNECTION, 8000)               // the first dial after init
+        // Dial failed (page timeout): the controller reports a failed outgoing connection.
+        ctl.event(Hci.EV_CONNECTION_COMPLETE, byteArrayOf(0x04) + Bytes.putLe16(0) + BdAddr.toWire(phone) + byteArrayOf(1, 0))
+        s.wakePhone(null)                                           // the app's poke, far inside the 10 s backoff
+        Thread.sleep(400)
+        waitFor("held back") { logs.any { it.contains("wake request held back") } }
+        s.wakePhone(phone)                                          // named: dials at once
+        ctl.nextCommand(Hci.CREATE_CONNECTION, 3000)
+    }
+
+    @Test fun hfpUntilAaClosesOnlyTheHandsFreeChannelWhenAndroidAutoOpens() {
+        val st = stack(BtDongleConfig(wakeMode = WakeMode.HFP_UNTIL_AA)); st.start()
+        waitFor("READY") { lastState == BtDongleState.READY }
+        ctl.event(Hci.EV_CONNECTION_REQUEST, BdAddr.toWire(phone) + byteArrayOf(0x0C, 0x02, 0x5A, 1))
+        ctl.nextCommand(Hci.ACCEPT_CONNECTION)
+        ctl.event(Hci.EV_CONNECTION_COMPLETE, byteArrayOf(0) + Bytes.putLe16(handle) + BdAddr.toWire(phone) + byteArrayOf(1, 0))
+        val ourCid = openChannel(L2cap.PSM_RFCOMM, 0x0041)
+        fun nextRfcomm(): RfcommFrames.Frame {
+            while (true) { val (cid, p) = ctl.nextL2cap(); if (cid == 0x0041) return RfcommFrames.decode(p) { true }!! }
+        }
+        ctl.aclIn(handle, ourCid, RfcommFrames.encode(0, 1, RfcommFrames.SABM, true))
+        assertEquals(RfcommFrames.UA, nextRfcomm().control)
+        fun open(dlci: Int) {
+            val pn = byteArrayOf(0x83.toByte(), 0x11, dlci.toByte(), 0xF0.toByte(), 0, 0) + Bytes.putLe16(300) + byteArrayOf(0, 7)
+            ctl.aclIn(handle, ourCid, RfcommFrames.encode(0, 1, RfcommFrames.UIH, false, pn))
+            ctl.aclIn(handle, ourCid, RfcommFrames.encode(dlci, 1, RfcommFrames.SABM, true))
+        }
+        open(14)                                   // hands-free, channel 7
+        waitFor("HFP started") { logs.any { it.contains("hands-free channel to") && it.contains("is open") } }
+        open(16)                                   // Android Auto, channel 8
+        var disc: RfcommFrames.Frame? = null
+        repeat(40) { if (disc == null) { val f = runCatching { nextRfcomm() }.getOrNull(); if (f != null && f.control == RfcommFrames.DISC) disc = f } }
+        assertEquals(14, disc?.dlci)
+        assertTrue(logs.any { it.contains("closing the hands-free channel") })
+        assertFalse(logs.any { it.contains("closing DLCI 16") })
+    }
 }
