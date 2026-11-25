@@ -144,11 +144,44 @@ object UsbBtDongleManager {
         ensureStarted(context)
     }
 
+    private var watchdogStarted = false
+    private var restartFailures = 0
+
+    /** Every 4 s: start the dongle when it is present but not running (replug, failure); drop it when gone. */
+    private fun startWatchdog(a: Context) {
+        if (watchdogStarted) return
+        watchdogStarted = true
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        h.post(object : Runnable {
+            override fun run() {
+                try {
+                    if (Settings(a).usbBluetoothDongleEnabled) {
+                        val present = findDongle(a)
+                        val running = synchronized(lock) { stack }
+                        val active = synchronized(lock) { activeDevice }
+                        if (running != null && active != null && present?.deviceName != active.deviceName) {
+                            stop("dongle no longer on the bus")
+                        } else if (running == null && present != null && status != Status.PERMISSION) {
+                            if (restartFailures < 20) {
+                                AppLog.i("UsbBT: watchdog: dongle present but not running (status=$status), starting it")
+                                if (status == Status.FAILED) restartFailures++
+                                ensureStarted(a)
+                            }
+                        }
+                        if (status == Status.READY || status == Status.PHONE || status == Status.AA) restartFailures = 0
+                    }
+                } catch (e: Exception) { AppLog.w("UsbBT: watchdog error ${e.message}") }
+                h.postDelayed(this, 4000)
+            }
+        })
+    }
+
     fun ensureStarted(context: Context) {
         synchronized(lock) {
             val a = context.applicationContext
             app = a
             registerReceiver(a)
+            startWatchdog(a)
             if (stack != null) return
             val device = findDongle(a) ?: run { setStatus(Status.ABSENT); return }
             val m = usb(a) ?: return
@@ -169,7 +202,7 @@ object UsbBtDongleManager {
     private fun open(a: Context, m: UsbManager, device: UsbDevice) {
         setStatus(Status.STARTING)
         val conn = m.openDevice(device) ?: run { setStatus(Status.FAILED, a.getString(R.string.usb_bt_open_failed)); AppLog.e("UsbBT: openDevice failed"); return }
-        val transport = UsbHciTransport(device, conn)
+        val transport = UsbHciTransport(device, conn, a)
         val err = transport.open()
         if (err != null) {
             AppLog.e("UsbBT: $err")
@@ -189,7 +222,13 @@ object UsbBtDongleManager {
                     BtDongleState.PAIRING -> setStatus(Status.PAIRING)
                     BtDongleState.PHONE_CONNECTED -> setStatus(Status.PHONE)
                     BtDongleState.AA_CONNECTED -> setStatus(Status.AA)
-                    BtDongleState.FAILED -> { setStatus(Status.FAILED, detail); synchronized(lock) { if (stack === s) { stack = null } } }
+                    BtDongleState.FAILED -> {
+                        setStatus(Status.FAILED, detail)
+                        synchronized(lock) { if (stack === s) { stack = null; activeDevice = null } }
+                        // Close the dead stack's USB handle so the next start does not fight it for the endpoints.
+                        try { s.stop() } catch (_: Exception) {}
+                        AppLog.w("UsbBT: stack failed ($detail); closed it, the watchdog restarts the dongle")
+                    }
                     BtDongleState.STOPPED -> {}
                 }
             }
@@ -225,7 +264,7 @@ object UsbBtDongleManager {
 
     fun stop(reason: String) {
         synchronized(lock) {
-            val s = stack ?: return
+            val s = stack ?: run { activeDevice = null; return }
             AppLog.i("UsbBT: stopping ($reason)")
             stack = null
             activeDevice = null

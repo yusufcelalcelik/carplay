@@ -14,7 +14,7 @@ import com.andrerinas.openheadunit.utils.AppLog
  * transfers on endpoint 0, events on the interrupt IN endpoint, ACL data on the bulk pair of
  * interface 0. SCO (the isochronous alternate settings) is not used: this stack carries no audio.
  */
-class UsbHciTransport(private val device: UsbDevice, private val connection: UsbDeviceConnection) : HciTransport {
+class UsbHciTransport(private val device: UsbDevice, private val connection: UsbDeviceConnection, private val appContext: android.content.Context? = null) : HciTransport {
 
     private lateinit var intf: UsbInterface
     private var epEvent: UsbEndpoint? = null
@@ -58,7 +58,7 @@ class UsbHciTransport(private val device: UsbDevice, private val connection: Usb
                 if (n > 0) { idle = 0; listener.onEvent(buf.copyOf(n)) }
                 else if (n < 0 && System.nanoTime() - t0 < 50_000_000L) {
                     // Failed instantly rather than timing out: the device is probably gone.
-                    if (++idle > 50) { if (!closed) listener.onClosed("event endpoint keeps failing"); return@Thread }
+                    if (++idle > 50) { if (!stillAttached()) { if (!closed) listener.onClosed("event endpoint keeps failing (device gone)"); return@Thread }; idle = 0; try { Thread.sleep(200) } catch (_: InterruptedException) {} }
                     try { Thread.sleep(20) } catch (_: InterruptedException) {}
                 } else idle = 0
             }
@@ -71,7 +71,7 @@ class UsbHciTransport(private val device: UsbDevice, private val connection: Usb
                 val n = connection.bulkTransfer(epAclIn, buf, buf.size, 500)
                 if (n > 0) { idle = 0; listener.onAcl(buf.copyOf(n)) }
                 else if (n < 0 && System.nanoTime() - t0 < 50_000_000L) {
-                    if (++idle > 50) { if (!closed) listener.onClosed("ACL endpoint keeps failing"); return@Thread }
+                    if (++idle > 50) { if (!stillAttached()) { if (!closed) listener.onClosed("ACL endpoint keeps failing (device gone)"); return@Thread }; idle = 0; try { Thread.sleep(200) } catch (_: InterruptedException) {} }
                     try { Thread.sleep(20) } catch (_: InterruptedException) {}
                 } else idle = 0
             }
@@ -79,6 +79,12 @@ class UsbHciTransport(private val device: UsbDevice, private val connection: Usb
         threads = listOf(ev, acl)
         threads.forEach { it.isDaemon = true; it.start() }
     }
+
+    /** Instant read failures can be transient on this kernel; only a device that left the bus is gone. */
+    private fun stillAttached(): Boolean = try {
+        val m = appContext?.getSystemService(android.content.Context.USB_SERVICE) as? android.hardware.usb.UsbManager
+        m == null || m.deviceList.values.any { it.deviceName == device.deviceName }
+    } catch (_: Exception) { true }
 
     override fun sendCommand(packet: ByteArray) {
         val r = connection.controlTransfer(0x20, 0, 0, 0, packet, packet.size, 2000)

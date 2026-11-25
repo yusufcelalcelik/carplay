@@ -160,6 +160,8 @@ class BtDongleStack(
             if (r.size >= 8) {
                 hci.aclMaxLen = Bytes.le16(r, 1).coerceIn(27, 1021)
                 hci.aclCredits = Bytes.le16(r, 4).coerceAtLeast(1)
+                var lastStallLog = 0L
+                hci.aclStallHook = { msg -> val now = System.currentTimeMillis(); if (now - lastStallLog > 1000) { lastStallLog = now; log.log("HCI: $msg") } }
                 log.log("HCI: ACL buffers: ${hci.aclCredits} x ${hci.aclMaxLen} bytes")
             }
         }

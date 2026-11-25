@@ -254,7 +254,7 @@ class HciCore(
         var first = true
         while (off < pdu.size) {
             val n = minOf(aclMaxLen, pdu.size - off)
-            val flags = if (first) 0x0000 else 0x1000
+            val flags = if (first) 0x2000 else 0x1000 // PB 10 = first automatically-flushable (BR/EDR host->controller)
             val pk = Bytes.concat(Bytes.putLe16(handle or flags), Bytes.putLe16(n), pdu.copyOfRange(off, off + n))
             aclQueue.add(pk)
             off += n
@@ -271,7 +271,11 @@ class HciCore(
             outstanding[h] = (outstanding[h] ?: 0) + 1
             transport.sendAcl(pk)
         }
+        if (aclQueue.isNotEmpty()) aclStallHook?.invoke("ACL queue waiting for controller credits: queued=${aclQueue.size} credits=$aclCredits outstanding=$outstanding")
     }
+
+    /** Set by the stack to log ACL stalls (no Number Of Completed Packets from the controller). */
+    var aclStallHook: ((String) -> Unit)? = null
 
     private fun handleAcl(p: ByteArray) {
         if (p.size < 4) return
