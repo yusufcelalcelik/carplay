@@ -29,7 +29,7 @@ object BtStackPolicy {
      */
     val SHARED: List<String> = listOf(
         "BtStackApi", "BtStack", "BtStackFactory", "BtChannel",
-        "BtDongleState", "BtDongleConfig", "BtDongleListener",
+        "BtDongleState", "BtDongleConfig", "BtDongleListener", "WakeMode", "DropHfpAt",
         "HciTransport", "LinkKeyStore", "MemoryLinkKeyStore",
         "BtLog", "NoLog", "Bytes",
         "DebugConsole", "DebugConsoleBackend", "DebugConsoleSession",

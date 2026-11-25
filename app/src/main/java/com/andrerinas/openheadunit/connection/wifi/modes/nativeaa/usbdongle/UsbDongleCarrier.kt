@@ -29,6 +29,9 @@ class UsbDongleHandshakeLink(
     /** The phone dialled the channel itself, so it is there. */
     override val peerReportedPresent: Boolean = true
     override val retransmitsWhileSilent: Boolean = false
+    /** Our own stack writes straight to the controller: no stack race to wait out, and the phone answers in ~200 ms. */
+    override val settleDelayMs: Long = 0L
+    override val openedAtElapsedMs: Long? get() = UsbBtDongleManager.aaChannelOpenedAt
 
     override fun close() = channel.close()
 }
@@ -49,21 +52,33 @@ class UsbDongleCarrier(
 
     private val arrivals = Channel<Arrival>(Channel.UNLIMITED)
     @Volatile private var stopped = false
+    /** The sink this carrier registered, so only it is ever unregistered (a newer carrier's must survive). */
+    private val sink: (BtChannel, String, String?) -> Unit = { ch, peer, name ->
+        if (arrivals.trySend(Arrival(ch, peer, name)).isFailure) {
+            // This carrier is closed: do not leave the phone's channel dangling.
+            AppLog.w("NativeAA: [USB-BT] channel from $peer arrived at a closed carrier; closing it")
+            ch.close()
+        }
+    }
 
     override val sendsWake: Boolean get() = true
     override val rearmsWithoutAndroidRadio: Boolean get() = true
 
     override fun requestWake(userAsked: Boolean) {
         AppLog.i("NativeAA: [USB-BT] wake requested${if (userAsked) " (WiFi button)" else ""}: dialling the phone's hands-free profile")
-        UsbBtDongleManager.wake()
+        UsbBtDongleManager.wake(force = userAsked)
     }
 
     suspend fun run() {
-        UsbBtDongleManager.setAaSink { ch, peer, name -> arrivals.trySend(Arrival(ch, peer, name)) }
+        UsbBtDongleManager.setAaSink(sink)
         AppLog.i("NativeAA: [USB-BT] carrier started; waiting for the phone to open the Android Auto channel")
         try {
             while (!stopped && isRunning() && currentCoroutineContext().isActive) {
                 val a = withTimeoutOrNull(1_000) { arrivals.receive() } ?: continue
+                if (a.channel.closed) {
+                    AppLog.i("NativeAA: [USB-BT] the channel from ${a.peer} closed while queued; skipping it")
+                    continue
+                }
                 if (!mayServeHandshake()) {
                     AppLog.w("NativeAA: [USB-BT] handshake backed off; dropping the channel from ${a.peer}")
                     a.channel.close()
@@ -83,13 +98,17 @@ class UsbDongleCarrier(
                 }
             }
         } finally {
-            UsbBtDongleManager.setAaSink(null)
+            UsbBtDongleManager.clearAaSink(sink)
+            // Anything still queued belongs to nobody now.
+            while (true) { val left = arrivals.tryReceive().getOrNull() ?: break; left.channel.close() }
             AppLog.i("NativeAA: [USB-BT] carrier stopped")
         }
     }
 
     override fun close() {
         stopped = true
+        // Unregister now rather than when run() unwinds: a new carrier may already be arming.
+        UsbBtDongleManager.clearAaSink(sink)
         arrivals.close()
     }
 }

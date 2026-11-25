@@ -3463,6 +3463,8 @@ class NativeAaHandshakeManager(
         // re-armed.
         val transport = launcher.strategy
         val session = WppHandshakeSession(holdsChannel = true, versionNegotiated = link.versionNegotiated)
+        // From the phone opening the channel (when the transport knows), else from now.
+        val timeline = HandshakeTimeline(link.openedAtElapsedMs ?: SystemClock.elapsedRealtime())
         // Everything the phone sends, in order. Replaces the single bounded read this used to do:
         // types 6 and 7 arrive *after* the credentials go out, so a one-shot read could never see
         // them, and the phone is free to interject a ping at any point in between.
@@ -3576,12 +3578,14 @@ class NativeAaHandshakeManager(
                         spokeToPhone = true
                     }
                     WppAction.SendStartRequest -> {
+                        AppLog.i(timeline.mark("sending WifiStartRequest", SystemClock.elapsedRealtime()))
                         AppLog.i("NativeAA: [TX] Sending WifiStartRequest (Type 1)")
                         sendWifiStartRequest(output, credIp, 5288)
                         lastOpenerSentAt = SystemClock.elapsedRealtime()
                         spokeToPhone = true
                     }
                     WppAction.SendInfoResponse -> {
+                        AppLog.i(timeline.mark("WifiInfoRequest answered with credentials", SystemClock.elapsedRealtime()))
                         AppLog.i("NativeAA: Phone ready for WiFi association. Delivering credentials...")
                         AppLog.i("NativeAA: [TX] Sending WifiInfoResponse (Type 3) with full credentials...")
                         // The one site that really is sending credentials to the phone.
@@ -3782,6 +3786,15 @@ class NativeAaHandshakeManager(
                     if (msg != null) {
                         AppLog.i("NativeAA: [RX] Received Type ${msg.type} (Payload size: ${msg.payload.size})")
                         logReceivedDetail(msg)
+                        run {
+                            val at = SystemClock.elapsedRealtime()
+                            when (msg.type) {
+                                WppMessageType.VERSION_RESPONSE -> AppLog.i(timeline.mark("WifiVersionResponse", at))
+                                WppMessageType.INFO_REQUEST -> AppLog.i(timeline.mark("WifiInfoRequest", at))
+                                WppMessageType.START_RESPONSE -> if (parseStatus(msg).let { it == null || it == 0 }) AppLog.i(timeline.startResponse(at))
+                                else -> Unit
+                            }
+                        }
                         if (link.versionRequestAlreadySent && msg.type == WppMessageType.VERSION_RESPONSE) {
                             // A native response can precede the response to our request. A later
                             // rejection must not be hidden by the first successful response.
@@ -3825,9 +3838,11 @@ class NativeAaHandshakeManager(
                 val handoffLanding = session.stage == WppStage.SETTLING &&
                     commManager.connectionState.value is CommManager.ConnectionState.Connecting
                 if (commManager.isConnected || handoffLanding) {
+                    timeline.tcpConnected(SystemClock.elapsedRealtime())?.let { AppLog.i(it) }
                     feed(WppEvent.TcpSessionUp)
                     return
                 }
+                timeline.joinOverdue(SystemClock.elapsedRealtime())?.let { AppLog.w(it) }
                 if (session.stage == WppStage.SETTLING && sentUnderWithdrawals >= 0 &&
                     credentialStore.current.withdrawals != sentUnderWithdrawals
                 ) {
@@ -3858,7 +3873,7 @@ class NativeAaHandshakeManager(
             // symptom on the HFP profile). A short delay costs nothing against either side's
             // timeout budget (phone's own first-message timeout is ~12s, ours is 15s) but gives
             // a flaky chip a moment to settle before the one message that matters most.
-            delay(300)
+            if (link.settleDelayMs > 0) delay(link.settleDelayMs)
 
             // The version exchange opens the conversation, *before* the wait for credentials
             // rather than after it. The phone starts its own ~12 s first-message timer when it
@@ -3911,7 +3926,8 @@ class NativeAaHandshakeManager(
                     { sendWifiVersionRequest(output, transport, advertisedNetwork)?.let { advertisedNetwork = it } },
                     "WifiVersionRequest (Type 4)"
                 )
-                tick(500)
+                // Short, so the moment the credentials appear is the moment WifiStartRequest goes out.
+                tick(100)
             }
 
             // The session landed before the credentials were needed: nothing is left to send.

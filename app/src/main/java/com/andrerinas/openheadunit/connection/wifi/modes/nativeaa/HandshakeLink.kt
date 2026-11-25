@@ -75,6 +75,12 @@ interface HandshakeLink : Closeable {
      */
     val versionRequestAlreadySent: Boolean get() = false
 
+    /** Pause between the channel being reported open and the first write. Only a flaky Bluetooth stack needs one. */
+    val settleDelayMs: Long get() = 300L
+
+    /** When the phone opened this channel (SystemClock.elapsedRealtime), if the transport knows; else null. */
+    val openedAtElapsedMs: Long? get() = null
+
     /** An existing verified physical connection starts a new projection without version replay. */
     val versionNegotiated: Boolean get() = false
 
