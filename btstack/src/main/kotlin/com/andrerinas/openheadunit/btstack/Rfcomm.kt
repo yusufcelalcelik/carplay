@@ -43,13 +43,15 @@ object RfcommFrames {
     fun encode(dlci: Int, cr: Int, control: Int, pf: Boolean, data: ByteArray = Bytes.EMPTY, credits: Int? = null): ByteArray {
         val addr = 1 or (cr shl 1) or (dlci shl 2)
         val ctl = control or (if (pf) PF else 0)
-        val info = if (credits != null) byteArrayOf(credits.toByte()) + data else data
-        val lenField = if (info.size <= 127) byteArrayOf(((info.size shl 1) or 1).toByte())
-        else byteArrayOf(((info.size and 0x7F) shl 1).toByte(), (info.size shr 7).toByte())
+        // The length indicator counts only the information field; the credit octet of a UIH with P/F
+        // follows the length field and is not part of it (TS 07.10 / RFCOMM 6.5.2).
+        val lenField = if (data.size <= 127) byteArrayOf(((data.size shl 1) or 1).toByte())
+        else byteArrayOf(((data.size and 0x7F) shl 1).toByte(), (data.size shr 7).toByte())
         val head = Bytes.concat(byteArrayOf(addr.toByte(), ctl.toByte()), lenField)
         val fcsLen = if (control == UIH) 2 else head.size
         val f = fcs(head, 0, fcsLen)
-        return Bytes.concat(head, info, byteArrayOf(f.toByte()))
+        val creditOctet = if (credits != null) byteArrayOf(credits.toByte()) else Bytes.EMPTY
+        return Bytes.concat(head, creditOctet, data, byteArrayOf(f.toByte()))
     }
 
     /** Returns null for a malformed frame or bad FCS. [creditBased] says whether a UIH with P/F carries a credit byte. */
@@ -65,18 +67,20 @@ object RfcommFrames {
             len = len or (Bytes.u8(b, o + 1) shl 7); lenBytes = 2
         } else lenBytes = 1
         o += lenBytes
-        if (b.size < o + len + 1) return null
         val control = ctl and PF.inv()
-        val fcsLen = if (control == UIH) 2 else 2 + lenBytes
-        if (!fcsOk(b, 0, fcsLen, Bytes.u8(b, o + len))) return null
         val dlci = addr shr 2
         val pf = ctl and PF != 0
-        var data = b.copyOfRange(o, o + len)
         var credits: Int? = null
-        if (control == UIH && pf && dlci != 0 && creditBasedFor(dlci) && data.isNotEmpty()) {
-            credits = Bytes.u8(data, 0)
-            data = data.copyOfRange(1, data.size)
+        if (control == UIH && pf && dlci != 0 && creditBasedFor(dlci)) {
+            // The credit octet sits between the length field and the data, outside the length.
+            if (b.size < o + 1) return null
+            credits = Bytes.u8(b, o)
+            o += 1
         }
+        if (b.size < o + len + 1) return null
+        val fcsLen = if (control == UIH) 2 else 2 + lenBytes
+        if (!fcsOk(b, 0, fcsLen, Bytes.u8(b, o + len))) return null
+        val data = b.copyOfRange(o, o + len)
         return Frame(dlci, (addr shr 1) and 1, control, pf, credits, data)
     }
 }

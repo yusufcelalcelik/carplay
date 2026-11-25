@@ -1216,6 +1216,12 @@ class AapService : Service() {
         if (Settings(this).fiorinoUsbLog) com.andrerinas.openheadunit.utils.UsbLogWriter.start(this)
         AppLog.i("AapService creating...")
         instance = this
+        com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager.aaDemand = { why ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                AppLog.i("AapService: USB dongle demand ($why); bringing the wireless path up")
+                try { startWirelessForSettings() } catch (e: Exception) { AppLog.e("AapService: dongle demand failed: ${e.message}", e) }
+            }
+        }
         // A dark screen is not evidence that the car is on.
         if (ScreenPower.isInteractive(this) != false) AccPowerState.noteOn()
 
@@ -3522,6 +3528,7 @@ class AapService : Service() {
 
     @SuppressLint("WrongConstant")
     override fun onDestroy() {
+        com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager.aaDemand = null
         closeRetainedHct()
         AppLog.i("AapService destroying... (wakeLock held=${bootWakeLock?.isHeld == true})")
         FloatingButtonManager.removeOverlay(this)

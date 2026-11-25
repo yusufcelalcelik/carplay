@@ -50,6 +50,9 @@ class BtDongleStack(
     private val byAddr = HashMap<String, Acl>()
     private val pendingOutgoing = HashSet<String>()
     private val names = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Class of device of each incoming peer; only phones (major class 2) may become the dial target. */
+    private val peerCod = HashMap<String, Int>()
+    private var pairingWatchdog: Cancelable? = null
     private val records = listOf(
         SdpRecords.androidAutoWireless(0x00010001, config.aaChannel),
         SdpRecords.handsFree(0x00010002, config.hfpChannel),
@@ -94,6 +97,24 @@ class BtDongleStack(
         log.log("STATE: $s - $detail")
         listener.onState(s, detail)
     }
+
+    /** PAIRING must never stick: if nothing settles it within 30 s the state follows the real links. */
+    private fun enterPairing(detail: String) {
+        setState(BtDongleState.PAIRING, detail)
+        pairingWatchdog?.cancel()
+        pairingWatchdog = exec.postDelayed(30_000) {
+            if (state == BtDongleState.PAIRING && !stopped) {
+                if (links.isEmpty()) setState(BtDongleState.READY, "pairing timed out, discoverable as '${config.localName}'")
+                else setState(BtDongleState.PHONE_CONNECTED, "link up, no service opened")
+            }
+        }
+    }
+
+    private fun linkSecured(addr: String) {
+        if (state == BtDongleState.PAIRING) setState(BtDongleState.PHONE_CONNECTED, "link to ${names[addr] ?: addr} authenticated")
+    }
+
+    private fun isPhone(addr: String): Boolean = ((peerCod[addr] ?: 0) shr 8) and 0x1F == 2
 
     private fun onTransportClosed(reason: String) {
         if (!stopped) {
@@ -215,7 +236,8 @@ class BtDongleStack(
                     hci.command(Hci.REJECT_CONNECTION, Bytes.concat(BdAddr.toWire(addr), byteArrayOf(0x0D)))
                 } else {
                     log.log("HCI: incoming connection from $addr class 0x%06x, accepting".format(cod))
-                    if (state == BtDongleState.READY) setState(BtDongleState.PAIRING, "$addr is connecting")
+                    peerCod[addr] = cod
+                    if (state == BtDongleState.READY) enterPairing("$addr is connecting")
                     hci.command(Hci.ACCEPT_CONNECTION, Bytes.concat(BdAddr.toWire(addr), byteArrayOf(0x01)))
                 }
             }
@@ -238,7 +260,7 @@ class BtDongleStack(
                 links[handle] = acl
                 byAddr[addr] = acl
                 log.log("HCI: ACL link up with $addr (handle 0x%03x, ${if (wasOutgoing) "we dialled" else "phone dialled"})".format(handle))
-                if (state == BtDongleState.READY) setState(BtDongleState.PAIRING, "$addr connected")
+                if (state == BtDongleState.READY) enterPairing("$addr connected")
                 hci.command(Hci.REMOTE_NAME_REQUEST, Bytes.concat(BdAddr.toWire(addr), byteArrayOf(1, 0, 0, 0)))
                 if (wasOutgoing) {
                     acl.outboundFlow = true
@@ -269,6 +291,8 @@ class BtDongleStack(
                 val handle = Bytes.le16(p, 1) and 0x0FFF
                 val acl = links[handle]
                 log.log("HCI: authentication with ${acl?.addr} ${Hci.statusName(status)}")
+                if (acl != null && status == 0) linkSecured(acl.addr)
+                if (acl != null && status != 0 && state == BtDongleState.PAIRING && links.size <= 1) setState(BtDongleState.READY, "authentication with ${acl.addr} failed")
                 if (acl != null && acl.outboundFlow) {
                     if (status == 0) hci.command(Hci.SET_ENCRYPTION, Bytes.concat(Bytes.putLe16(handle), byteArrayOf(1)))
                     else {
@@ -283,6 +307,7 @@ class BtDongleStack(
                 val enc = Bytes.u8(p, 3)
                 val acl = links[handle] ?: return
                 log.log("HCI: encryption with ${acl.addr} status ${Hci.statusName(status)} enabled=$enc")
+                if (status == 0 && enc != 0) linkSecured(acl.addr)
                 if (status == 0 && enc != 0 && acl.outboundFlow) onOutboundSecure(acl)
             }
             Hci.EV_LINK_KEY_REQUEST -> {
@@ -353,6 +378,7 @@ class BtDongleStack(
                 }
             }
             Hci.EV_INQUIRY_COMPLETE -> log.log("HCI: inquiry complete")
+            0x12, 0x1B, 0x30, 0x38 -> log.log("HCI: event 0x%02x (role/max-slots/page-repetition/supervision), informational".format(code))
             else -> log.log("HCI: event 0x%02x ignored (${Bytes.hex(p, 0, minOf(p.size, 24))})".format(code))
         }
     }
@@ -393,7 +419,8 @@ class BtDongleStack(
     }
 
     private fun startHfpOn(acl: Acl, ch: RfcommChannel) {
-        phoneAddress = acl.addr; store.setLastPeer(acl.addr)
+        if (isPhone(acl.addr) || acl.addr == phoneAddress) { phoneAddress = acl.addr; store.setLastPeer(acl.addr) }
+        else log.log("STACK: ${acl.addr} is not a phone (class 0x%06x); not remembering it as the phone to dial".format(peerCod[acl.addr] ?: 0))
         log.log("STACK: hands-free channel to ${acl.addr} is open, starting HFP")
         val hf = HfpHandsFree(ch, log) {
             setState(BtDongleState.PHONE_CONNECTED, "hands-free link up with ${names[acl.addr] ?: acl.addr}")

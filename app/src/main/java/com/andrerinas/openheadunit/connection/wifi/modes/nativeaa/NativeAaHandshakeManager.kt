@@ -4457,7 +4457,8 @@ class NativeAaHandshakeManager(
         // cancelling the scope alone cannot, since that read has no suspension point. Nulled as well
         // as closed: start() builds a fresh one, and a stale reference would take the next session's
         // wake requests to a dead channel.
-        if (moduleCarrier is UsbDongleCarrier) UsbBtDongleManager.stop("native Android Auto stopped")
+        // The dongle stack stays up (a Cancel or mode restart must not leave the path dead); a phone
+        // that opens the AA channel later re-arms the wireless path through UsbBtDongleManager.aaDemand.
         moduleCarrier?.close()
         moduleCarrier = null
         // Cancel / mode stop: HFP may still be up from HFP_ON before projection ever landed.

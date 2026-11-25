@@ -31,6 +31,13 @@ class CodecTest {
         assertNull(RfcommFrames.decode(badAddr) { false })
     }
 
+    @Test fun rfcommCreditOnlyFrameFromRealPeerDecodes() {
+        // Captured from a Mac: UIH+PF on DLCI 16, length 0, credit octet 0xff, FCS.
+        val f = RfcommFrames.decode(Bytes.fromHex("41ff01ffe2")) { it == 16 }!!
+        assertEquals(255, f.credits); assertEquals(0, f.data.size)
+        assertEquals("41ff01ffe2", Bytes.hex(RfcommFrames.encode(16, 0, RfcommFrames.UIH, true, Bytes.EMPTY, credits = 255)))
+    }
+
     @Test fun rfcommCreditByteAndLongLength() {
         val data = ByteArray(300) { it.toByte() }
         val frame = RfcommFrames.encode(16, 1, RfcommFrames.UIH, true, data, credits = 7)

@@ -1376,6 +1376,7 @@ class MainActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         SettingsActivity.onMainScreenResumed()
+        try { com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager.onAppResumed(this) } catch (_: Exception) {}
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
         window.peekDecorView()?.let { v ->
             imm?.hideSoftInputFromWindow(v.windowToken, 0)

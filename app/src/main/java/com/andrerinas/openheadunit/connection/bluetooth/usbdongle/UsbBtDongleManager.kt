@@ -84,6 +84,7 @@ object UsbBtDongleManager {
     fun carries(context: Context): Boolean {
         val settings = Settings(context)
         if (!settings.usbBluetoothDongleEnabled) {
+            if (stack != null) stop("dongle setting turned off")
             if (status != Status.DISABLED && findDongle(context) != null) setStatus(Status.DISABLED)
             return false
         }
@@ -96,9 +97,42 @@ object UsbBtDongleManager {
     fun present(context: Context): Boolean = findDongle(context) != null
 
     /** Register where AA channels go. Passing null unregisters. */
-    fun setAaSink(sink: ((RfcommChannel, String, String?) -> Unit)?) { aaSink = sink }
+    fun setAaSink(sink: ((RfcommChannel, String, String?) -> Unit)?) {
+        aaSink = sink
+        if (sink != null) {
+            val p = synchronized(parkLock) { parked.also { parked = null } }
+            if (p != null && !p.channel.closed && System.currentTimeMillis() - p.at < PARK_MS) {
+                AppLog.i("UsbBT: handing the parked Android Auto channel from ${p.peer} to the handshake")
+                sink(p.channel, p.peer, p.name)
+            } else p?.channel?.close()
+        }
+    }
 
-    fun wake() { stack?.wakePhone() }
+    private class Parked(val channel: RfcommChannel, val peer: String, val name: String?, val at: Long)
+    private val parkLock = Any()
+    private var parked: Parked? = null
+    private const val PARK_MS = 30_000L
+    /** Asked to bring the wireless Android Auto path up when the phone opens the channel and nothing is armed. */
+    @Volatile var aaDemand: ((String) -> Unit)? = null
+    @Volatile private var lastPermissionRequestAt = 0L
+    @Volatile private var wakeWaitingForStack = false
+
+    fun wake() {
+        val s = stack
+        if (s == null) {
+            wakeWaitingForStack = true
+            AppLog.i("UsbBT: wake deferred, the dongle stack is not running yet (status $status)")
+            return
+        }
+        s.wakePhone()
+    }
+
+    /** Called when the UI resumes or the dongle is re-attached: re-asks for USB permission, rate-limited. */
+    fun onAppResumed(context: Context) {
+        if (stack != null || !Settings(context).usbBluetoothDongleEnabled) return
+        if (findDongle(context) == null) return
+        ensureStarted(context)
+    }
 
     fun ensureStarted(context: Context) {
         synchronized(lock) {
@@ -110,6 +144,9 @@ object UsbBtDongleManager {
             val m = usb(a) ?: return
             if (!m.hasPermission(device)) {
                 setStatus(Status.PERMISSION)
+                val now = System.currentTimeMillis()
+                if (now - lastPermissionRequestAt < 20_000L) { AppLog.i("UsbBT: no USB permission yet; a request was made ${(now - lastPermissionRequestAt) / 1000}s ago, not asking again"); return }
+                lastPermissionRequestAt = now
                 AppLog.i("UsbBT: asking for permission to use ${device.deviceName} (%04x:%04x)".format(device.vendorId, device.productId))
                 val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_UPDATE_CURRENT
                 m.requestPermission(device, PendingIntent.getBroadcast(a, 7, Intent(ACTION_PERMISSION).setPackage(a.packageName), flags))
@@ -138,7 +175,7 @@ object UsbBtDongleManager {
                 phoneName = store.lastPeer()?.let { s.peerName(it) }
                 when (state) {
                     BtDongleState.STARTING -> setStatus(Status.STARTING)
-                    BtDongleState.READY -> setStatus(Status.READY)
+                    BtDongleState.READY -> { setStatus(Status.READY); if (wakeWaitingForStack) { wakeWaitingForStack = false } }
                     BtDongleState.PAIRING -> setStatus(Status.PAIRING)
                     BtDongleState.PHONE_CONNECTED -> setStatus(Status.PHONE)
                     BtDongleState.AA_CONNECTED -> setStatus(Status.AA)
@@ -156,7 +193,16 @@ object UsbBtDongleManager {
             }
             override fun onAaChannel(ch: RfcommChannel, peer: String) {
                 val sink = aaSink
-                if (sink == null) { AppLog.w("UsbBT: phone opened the Android Auto channel but nothing is waiting for it; closing"); ch.close(); return }
+                if (sink == null) {
+                    // Nothing armed (Cancel pressed, mode stopped, restart): keep the channel and bring the path up.
+                    val old = synchronized(parkLock) { val o = parked; parked = Parked(ch, peer, s.peerName(peer), System.currentTimeMillis()); o }
+                    old?.channel?.close()
+                    AppLog.w("UsbBT: phone opened the Android Auto channel while nothing was armed; parking it and bringing the wireless path up")
+                    val demand = aaDemand
+                    if (demand == null) AppLog.w("UsbBT: no bring-up hook registered (service not running?)") else demand("phone opened the Android Auto channel")
+                    Thread { Thread.sleep(PARK_MS); val p = synchronized(parkLock) { if (parked?.channel === ch) parked.also { parked = null } else null }; if (p != null) { AppLog.w("UsbBT: parked Android Auto channel expired unserved; closing"); ch.close() } }.start()
+                    return
+                }
                 sink(ch, peer, s.peerName(peer))
             }
         })
@@ -193,7 +239,7 @@ object UsbBtDongleManager {
                     ACTION_PERMISSION -> {
                         val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                         AppLog.i("UsbBT: permission ${if (granted) "granted" else "denied"}")
-                        if (granted) ensureStarted(context) else setStatus(Status.FAILED, context.getString(R.string.usb_bt_permission_denied))
+                        if (granted) ensureStarted(context) else { AppLog.w("UsbBT: USB permission denied; will ask again when the app resumes or the dongle is re-attached"); setStatus(Status.FAILED, context.getString(R.string.usb_bt_permission_denied)) }
                     }
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                         if (dev != null && dev.deviceName == activeDevice?.deviceName) stop("dongle unplugged")
@@ -201,6 +247,7 @@ object UsbBtDongleManager {
                     UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                         if (dev != null && isDongle(dev)) {
                             AppLog.i("UsbBT: dongle attached (%04x:%04x)".format(dev.vendorId, dev.productId))
+                            lastPermissionRequestAt = 0L
                             if (Settings(context).usbBluetoothDongleEnabled) ensureStarted(context)
                         }
                     }
@@ -218,6 +265,7 @@ class PrefsLinkKeyStore(context: Context) : LinkKeyStore {
     override fun put(addr: String, key: ByteArray, keyType: Int) {
         prefs.edit().putString("key.$addr", Bytes.hex(key) + ":" + keyType).apply()
     }
-    override fun setLastPeer(addr: String) { prefs.edit().putString("last", addr).apply() }
-    override fun lastPeer(): String? = prefs.getString("last", null)
+    override fun setLastPeer(addr: String) { prefs.edit().putString("aa_peer", addr).apply() }
+    // New key: the old "last" could hold a non-phone (a Mac) that older builds remembered.
+    override fun lastPeer(): String? = prefs.getString("aa_peer", null)
 }
