@@ -233,7 +233,7 @@ class RfcommMux(
 
     private fun sendUih(dlci: Int, data: ByteArray, credits: Int? = null) {
         val frame = RfcommFrames.encode(dlci, crForCommand(), RfcommFrames.UIH, credits != null, data, credits)
-        if (dlci != 0) log.log("RFCOMM $peer: TX DLCI $dlci ${data.size}B credits=${credits ?: "-"} txCredits=${dlcs[dlci]?.txCredits} frame=${Bytes.hex(frame.copyOf(minOf(frame.size, 40)))}")
+        log.log("RFCOMM $peer: TX DLCI $dlci ${data.size}B credits=${credits ?: "-"} txCredits=${dlcs[dlci]?.txCredits} frame=${Bytes.hex(frame.copyOf(minOf(frame.size, 40)))}")
         l2cap.send(frame)
     }
 
@@ -254,7 +254,7 @@ class RfcommMux(
     }
 
     override fun onData(ch: L2capChannel, data: ByteArray) {
-        if (data.size >= 2 && (Bytes.u8(data, 0) shr 2) != 0) log.log("RFCOMM $peer: L2CAP in ${data.size}B ${Bytes.hex(data.copyOf(minOf(data.size, 24)))}")
+        log.log("RFCOMM $peer: L2CAP in ${data.size}B ${Bytes.hex(data.copyOf(minOf(data.size, 32)))}")
         val f = RfcommFrames.decode(data) { it in creditPlanned } ?: run {
             log.log("RFCOMM $peer: dropped malformed frame ${Bytes.hex(data)}"); return
         }
