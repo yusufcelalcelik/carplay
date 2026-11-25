@@ -177,6 +177,8 @@ class RfcommMux(
     companion object {
         const val INITIAL_CREDITS = 16
         const val CREDIT_REFILL_BELOW = 8
+        /** The PN 'k' field is 3 bits: at most 7 initial credits; the rest is granted right after the DLC opens. */
+        const val PN_MAX_CREDITS = 7
         const val MAX_FRAME = 600
     }
 
@@ -242,9 +244,19 @@ class RfcommMux(
 
     private fun sendPn(dlci: Int, cmd: Boolean, credits: Int = INITIAL_CREDITS, mtu: Int = MAX_FRAME, clByte: Int = if (cmd) 0xF0 else 0xE0) {
         val body = Bytes.concat(
-            byteArrayOf(dlci.toByte(), clByte.toByte(), 0, 0), Bytes.putLe16(mtu), byteArrayOf(0, credits.toByte())
+            byteArrayOf(dlci.toByte(), clByte.toByte(), 0, 0), Bytes.putLe16(mtu), byteArrayOf(0, minOf(credits, PN_MAX_CREDITS).toByte())
         )
         sendUih(0, mcc(0x20, cmd, body))
+    }
+
+    /** Give the peer the credits the 3-bit PN field could not carry, so it can answer at once. */
+    private fun topUpCredits(ch: RfcommChannel) {
+        if (!ch.creditBased) return
+        val grant = INITIAL_CREDITS - ch.rxGranted
+        if (grant <= 0) return
+        ch.rxGranted += grant
+        log.log("RFCOMM $peer: granting $grant credits on DLCI ${ch.dlci} (peer now has ${ch.rxGranted})")
+        sendUih(ch.dlci, Bytes.EMPTY, grant)
     }
 
     private fun sendMsc(dlci: Int, cmd: Boolean) {
@@ -285,11 +297,12 @@ class RfcommMux(
         }
         val ch = dlcs.getOrPut(f.dlci) { RfcommChannel(this, f.dlci) }
         ch.creditBased = f.dlci in creditPlanned
-        if (ch.creditBased) { ch.rxGranted = INITIAL_CREDITS }
+        if (ch.creditBased && ch.rxGranted <= 0) { ch.rxGranted = PN_MAX_CREDITS }
         ch.opened = true
         log.log("RFCOMM $peer: channel $serverCh open (DLCI ${f.dlci}, credit flow ${ch.creditBased})")
         sendFrame(f.dlci, RfcommFrames.UA, false)
         sendMsc(f.dlci, true)
+        topUpCredits(ch)
         svc.onChannel(ch)
         flush(ch)
     }
@@ -311,6 +324,7 @@ class RfcommMux(
             ch.opened = true
             log.log("RFCOMM $peer: DLCI ${f.dlci} established")
             sendMsc(f.dlci, true)
+            topUpCredits(ch)
             pendingOpen.remove(f.dlci)?.invoke(ch)
             flush(ch)
         } else {
@@ -366,19 +380,19 @@ class RfcommMux(
         val dlci = Bytes.u8(b, 0) and 0x3F
         val cl = Bytes.u8(b, 1) shr 4
         val mtu = Bytes.le16(b, 4)
-        val credits = Bytes.u8(b, 7)
+        val credits = Bytes.u8(b, 7) and 0x07
         val ch = dlcs.getOrPut(dlci) { RfcommChannel(this, dlci) }
         ch.maxFrame = minOf(mtu, l2cap.outMtu - 8, 1000).coerceAtLeast(23)
         if (cmd) {
             // Peer proposes; we answer with credit-based flow if it asked for it.
             val credit = cl == 0xF
-            if (credit) { creditPlanned.add(dlci); ch.creditBased = true; ch.txCredits = credits; ch.rxGranted = INITIAL_CREDITS }
+            if (credit) { creditPlanned.add(dlci); ch.creditBased = true; ch.txCredits = credits; ch.rxGranted = PN_MAX_CREDITS }
             log.log("RFCOMM $peer: PN command DLCI $dlci mtu $mtu credit-flow $credit credits $credits")
             sendPn(dlci, false, INITIAL_CREDITS, minOf(mtu, MAX_FRAME), if (credit) 0xE0 else 0x00)
         } else {
             val credit = cl == 0xE
             ch.creditBased = credit
-            if (credit) { ch.txCredits = credits; ch.rxGranted = INITIAL_CREDITS } else creditPlanned.remove(dlci)
+            if (credit) { ch.txCredits = credits; ch.rxGranted = PN_MAX_CREDITS } else creditPlanned.remove(dlci)
             log.log("RFCOMM $peer: PN response DLCI $dlci mtu ${ch.maxFrame} credit-flow $credit credits $credits")
             sendFrame(dlci, RfcommFrames.SABM, true)
         }
