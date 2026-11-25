@@ -34,11 +34,12 @@ class SimpleSettingsPolicyTest {
 
     @Test fun `the usb bluetooth row appears only with a dongle and sits in the connection section`() {
         val with = SimpleSettingsPolicy.entries(diagnosticLoggingAvailable = true, usbBluetoothDonglePresent = true)
-        assertEquals(full.size + 1, with.size)
+        assertEquals(full.size + 2, with.size)
+        assertEquals(Section.CONNECTION, with.single { it.id == SimpleSettingsPolicy.USB_CALLS_CARKIT }.section)
         val row = with.single { it.id == SimpleSettingsPolicy.USB_BLUETOOTH }
         assertEquals(Section.CONNECTION, row.section)
         assertFalse(full.any { it.id == SimpleSettingsPolicy.USB_BLUETOOTH })
-        assertTrue(with.size <= 11)
+        assertTrue(with.size <= 12)
     }
 
     @Test fun `all settings is the single last entry`() {

@@ -214,7 +214,12 @@ object UsbBtDongleManager {
         activeDevice = device
         val store = PrefsLinkKeyStore(a)
         lateinit var s: BtStack
-        s = BtStackLoader.create(a, transport, store, BtDongleConfig(localName = bluetoothName(a)), log, object : BtDongleListener {
+        s = BtStackLoader.create(a, transport, store, BtDongleConfig(
+            localName = bluetoothName(a),
+            // Calls on the unit's own CAR-KIT module: no hands-free record, wake by keeping the link up only.
+            advertiseHfp = !Settings(a).usbDongleCallsOnCarKit,
+            wakeMode = if (Settings(a).usbDongleCallsOnCarKit) WakeMode.ACL_ONLY else WakeMode.HFP,
+        ), log, object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) {
                 phoneName = store.lastPeer()?.let { s.peerName(it) }
                 when (state) {

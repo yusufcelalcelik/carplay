@@ -109,6 +109,8 @@
     <string name="fiorino_title_advanced">Gelişmiş</string>
     <string name="fiorino_simple_wireless_method_hint">Telefonla nasıl bağlanılacağını seçer</string>
     <string name="usb_bt_title">USB Bluetooth</string>
+    <string name="usb_bt_calls_carkit">Aramalar teypin kendi Bluetooth\'undan (CAR-KIT)</string>
+    <string name="usb_bt_calls_carkit_hint">Açıkken USB Bluetooth yalnızca Android Auto için kullanılır; telefon onu ahizesiz kit olarak görmez, aramalar teypin sesinden gelir. Telefonu USB Bluetooth\'a bağladıktan sonra bu ayarı değiştirirseniz telefonda bu cihazı silip yeniden eşleştirin.</string>
     <string name="usb_bt_status_absent">USB Bluetooth: takılı değil</string>
     <string name="usb_bt_status_disabled">USB Bluetooth: kapalı</string>
     <string name="usb_bt_status_permission">USB Bluetooth: izin bekleniyor</string>

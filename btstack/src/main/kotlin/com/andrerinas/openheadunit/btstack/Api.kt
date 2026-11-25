@@ -8,7 +8,7 @@ package com.andrerinas.openheadunit.btstack
  */
 object BtStackApi {
     /** Bump on any incompatible change to the API classes; a hot dex built for another value is ignored. */
-    const val VERSION = 1
+    const val VERSION = 2
     /** Class the app loads (reflectively, no-arg constructor) from a hot dex. */
     const val FACTORY_CLASS = "com.andrerinas.openheadunit.btstack.impl.DefaultBtStackFactory"
 }
@@ -48,8 +48,6 @@ enum class BtDongleState { STARTING, READY, PAIRING, PHONE_CONNECTED, AA_CONNECT
 
 class BtDongleConfig(
     val localName: String = "Fiorino Auto",
-    /** Audio + rendering + telephony service classes, major Audio/Video, minor Car audio. */
-    val classOfDevice: Int = 0x640420,
     val aaChannel: Int = 8,
     val hfpChannel: Int = 7,
     /** RFCOMM channel of the Serial Port debug console. */
@@ -57,9 +55,43 @@ class BtDongleConfig(
     /** 0x01 DisplayYesNo: pairs like a real car, the phone shows a 6 digit code which we confirm. */
     val ioCapability: Int = 0x01,
     val authRequirements: Int = 0x05,
-    /** Whether to open the hands-free link toward the phone (what makes Android Auto start). */
+    /** Whether to dial the phone at all (false = [WakeMode.NONE]). Kept for older callers. */
     val connectHfp: Boolean = true,
-)
+    /**
+     * Whether to publish the Hands-Free SDP record and listen on RFCOMM [hfpChannel]. Off means the phone never
+     * sees this device as a hands-free/call-audio car kit, so calls stay on whatever else it is paired with
+     * (the head unit's own Bluetooth module).
+     */
+    val advertiseHfp: Boolean = true,
+    /** How the phone is woken when it is known but away. */
+    val wakeMode: WakeMode = WakeMode.HFP,
+    /** Overrides the class of device; null picks [defaultClassOfDevice] for [advertiseHfp]. */
+    val classOfDeviceOverride: Int? = null,
+) {
+    /** The class of device written to the controller. */
+    val effectiveClassOfDevice: Int get() = classOfDeviceOverride ?: defaultClassOfDevice(advertiseHfp)
+    val effectiveWakeMode: WakeMode get() = if (connectHfp) wakeMode else WakeMode.NONE
+
+    companion object {
+        /** Audio + rendering + telephony, major Audio/Video (0x04), minor Car audio (0x08). */
+        const val COD_CAR_KIT = 0x640420
+        /**
+         * Same, minus the Telephony service bit (bit 22): still an Audio/Video car-audio device with the Audio and
+         * Rendering service bits, but it no longer claims to be a telephony (hands-free) device.
+         */
+        const val COD_CAR_AUDIO_NO_TELEPHONY = 0x240420
+        fun defaultClassOfDevice(advertiseHfp: Boolean) = if (advertiseHfp) COD_CAR_KIT else COD_CAR_AUDIO_NO_TELEPHONY
+    }
+}
+
+enum class WakeMode {
+    /** Dial the phone and open the hands-free service level connection. */
+    HFP,
+    /** Dial the phone, authenticate and encrypt, open no profile: only keep the ACL up. */
+    ACL_ONLY,
+    /** Never dial. */
+    NONE,
+}
 
 interface BtDongleListener {
     fun onState(state: BtDongleState, detail: String)

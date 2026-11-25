@@ -62,7 +62,12 @@ private fun usage() {
           --keys FILE         link key file (default btdongle-keys.properties)
           --log FILE          log file (default btdongle-harness.log)
           --dial ADDR         dial this phone (hands-free) instead of waiting
-          --no-hfp            never dial the phone
+          --no-hfp            never dial the phone (same as --wake none)
+          --no-hfp-record     do not publish the Hands-Free SDP record / RFCOMM channel 7, and drop the Telephony
+                              bit from the class of device (0x240420 instead of 0x640420)
+          --wake MODE         hfp (dial + hands-free link, default) | acl (dial, authenticate, encrypt, open no
+                              profile, keep the link up) | none
+          --cod HEX           override the class of device, e.g. 240420
           --scan SECONDS      run an inquiry for neighbours after init (proves the radio works)
           --duration SECONDS  exit after this long (default: run until Ctrl-C)
     """.trimIndent())
@@ -75,6 +80,7 @@ fun main(args: Array<String>) {
         val k = args[i]
         if (k == "--help" || k == "-h") { usage(); return }
         if (k == "--no-hfp") { a["no-hfp"] = "1"; i++; continue }
+        if (k == "--no-hfp-record") { a["no-hfp-record"] = "1"; i++; continue }
         a[k.removePrefix("--")] = args.getOrNull(i + 1) ?: ""
         i += 2
     }
@@ -93,6 +99,7 @@ fun main(args: Array<String>) {
         a["ip"] ?: "192.168.49.1", (a["wifi-port"] ?: "5288").toInt(),
         a["ssid"] ?: "DIRECT-xx-FiorinoTest", a["key"] ?: "testpass1234", a["bssid"] ?: "02:00:00:00:00:01"
     )
+    log.log("HARNESS: options hfpRecord=${a["no-hfp-record"] == null} wake=${a["wake"] ?: "hfp"} cod=${a["cod"] ?: "default"}; the ACL is never dropped by the harness on idle")
     log.log("HARNESS: log file ${logFile.absolutePath}; dummy Wi-Fi ssid=${wifi.ssid} ip=${wifi.ip}:${wifi.port}")
     val transport = TcpHciTransport(a["host"] ?: "127.0.0.1", (a["port"] ?: "8777").toInt())
     val store = FileLinkKeyStore(File(a["keys"] ?: "btdongle-keys.properties"))
@@ -102,7 +109,13 @@ fun main(args: Array<String>) {
     val backend = HarnessBackend { stackRef.get() }
     backendRef = backend
     stack = BtDongleStack(
-        transport, store, BtDongleConfig(localName = a["name"] ?: "Fiorino Auto", connectHfp = a["no-hfp"] == null), log,
+        transport, store, BtDongleConfig(
+            localName = a["name"] ?: "Fiorino Auto",
+            connectHfp = a["no-hfp"] == null,
+            advertiseHfp = a["no-hfp-record"] == null,
+            wakeMode = when (a["wake"]?.lowercase()) { null, "hfp" -> WakeMode.HFP; "acl" -> WakeMode.ACL_ONLY; "none" -> WakeMode.NONE; else -> { println("unknown --wake ${a["wake"]}"); return } },
+            classOfDeviceOverride = a["cod"]?.toInt(16),
+        ), log,
         object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) {
                 if (state == BtDongleState.READY) ready.countDown()

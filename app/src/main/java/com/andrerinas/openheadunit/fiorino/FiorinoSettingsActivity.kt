@@ -123,6 +123,13 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
                 com.andrerinas.openheadunit.aap.AapService.applyWirelessSettings(this, startWireless = true)
                 updatePreferences()
             })
+            SimpleSettingsPolicy.USB_CALLS_CARKIT -> items.add(SettingItem.ToggleSettingEntry(id,
+                R.string.usb_bt_calls_carkit, R.string.usb_bt_calls_carkit_hint, settings.usbDongleCallsOnCarKit) { on ->
+                settings.usbDongleCallsOnCarKit = on
+                // The dongle's class of device and service records are set at start-up.
+                UsbBtDongleManager.restartAsync(this, "calls setting changed")
+                updatePreferences()
+            })
             SimpleSettingsPolicy.SPEED_VOLUME -> items.add(SettingItem.ToggleSettingEntry(id,
                 R.string.fiorino_speed_volume, R.string.fiorino_simple_speed_volume_hint,
                 settings.speedVolumeEnabled) { onSpeedVolumeToggled(it) })

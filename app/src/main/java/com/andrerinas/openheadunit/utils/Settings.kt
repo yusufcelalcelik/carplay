@@ -3077,4 +3077,10 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("usb-bt-dongle-enabled", true)
         set(value) = prefs.edit().putBoolean("usb-bt-dongle-enabled", value).apply()
 
+    // Phone calls stay on the head unit's own Bluetooth module (CAR-KIT, which has the audio path): the
+    // dongle then publishes no hands-free record and only keeps the link up to wake Android Auto.
+    var usbDongleCallsOnCarKit: Boolean
+        get() = prefs.getBoolean("usb-bt-calls-on-carkit", true)
+        set(value) = prefs.edit().putBoolean("usb-bt-calls-on-carkit", value).apply()
+
 }

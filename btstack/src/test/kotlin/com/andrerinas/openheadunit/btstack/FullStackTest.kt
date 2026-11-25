@@ -69,7 +69,7 @@ class FullStackTest {
     private var lastState = BtDongleState.STARTING
     private val serialChannels = LinkedBlockingQueue<String>()
 
-    private fun stack() = BtDongleStack(ctl, store, BtDongleConfig(), object : BtLog { override fun log(message: String) { logs.add(message) } },
+    private fun stack(config: BtDongleConfig = BtDongleConfig()) = BtDongleStack(ctl, store, config, object : BtLog { override fun log(message: String) { logs.add(message) } },
         object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) { lastState = state }
             override fun onAaChannel(ch: BtChannel, peer: String) { aaStreams.add(ch) }
@@ -290,5 +290,37 @@ class FullStackTest {
         val s = stack(); s.start()
         val c = ctl.nextCommand(Hci.CREATE_CONNECTION, 8000)
         assertEquals(phone, BdAddr.fromWire(c, 3))
+    }
+
+    @Test fun withoutHfpRecordTheControllerIsNotATelephonyDevice() {
+        val s = stack(BtDongleConfig(advertiseHfp = false, wakeMode = WakeMode.ACL_ONLY)); s.start()
+        waitFor("READY") { lastState == BtDongleState.READY }
+        val sent = ctl.commands.toList().associateBy { Bytes.le16(it, 0) }
+        // 0x240420 little endian: no Telephony service bit (0x400000), still Audio + Rendering, Audio/Video, Car audio.
+        assertEquals("200424", Bytes.hex(sent[Hci.WRITE_CLASS_OF_DEVICE]!!, 3, 3))
+        val eir = Bytes.hex(sent[Hci.WRITE_EIR]!!)
+        assertFalse(eir.contains("1e11"))   // Hands-Free 0x111E in the EIR 16-bit UUID list
+        assertTrue(eir.contains(Bytes.hex(SdpRecords.AA_UUID.bytes.reversedArray())))
+    }
+
+    @Test fun aclOnlyWakeDialsButOpensNoProfile() {
+        store.put(phone, ByteArray(16) { 9 }, 5); store.setLastPeer(phone)
+        val s = stack(BtDongleConfig(advertiseHfp = false, wakeMode = WakeMode.ACL_ONLY)); s.start()
+        ctl.nextCommand(Hci.CREATE_CONNECTION, 8000)
+        ctl.event(Hci.EV_CONNECTION_COMPLETE, byteArrayOf(0) + Bytes.putLe16(handle) + BdAddr.toWire(phone) + byteArrayOf(1, 0))
+        ctl.nextCommand(Hci.AUTH_REQUESTED)
+        ctl.event(Hci.EV_AUTH_COMPLETE, byteArrayOf(0) + Bytes.putLe16(handle))
+        ctl.nextCommand(Hci.SET_ENCRYPTION)
+        ctl.event(Hci.EV_ENCRYPTION_CHANGE, byteArrayOf(0) + Bytes.putLe16(handle) + byteArrayOf(1))
+        waitFor("acl-only log") { logs.any { it.contains("ACL-only wake") } }
+        assertFalse(logs.any { it.contains("asking its SDP for the hands-free gateway") })
+    }
+
+    @Test fun noneWakeNeverDials() {
+        store.put(phone, ByteArray(16) { 9 }, 5); store.setLastPeer(phone)
+        val s = stack(BtDongleConfig(wakeMode = WakeMode.NONE)); s.start()
+        waitFor("READY") { lastState == BtDongleState.READY }
+        Thread.sleep(3600)
+        assertFalse(ctl.commands.toList().any { Bytes.le16(it, 0) == Hci.CREATE_CONNECTION })
     }
 }

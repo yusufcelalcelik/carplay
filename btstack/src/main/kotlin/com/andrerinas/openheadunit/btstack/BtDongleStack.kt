@@ -28,9 +28,9 @@ class BtDongleStack(
     /** Class of device of each incoming peer; only phones (major class 2) may become the dial target. */
     private val peerCod = HashMap<String, Int>()
     private var pairingWatchdog: Cancelable? = null
-    private val records = listOf(
+    private val records = listOfNotNull(
         SdpRecords.androidAutoWireless(0x00010001, config.aaChannel),
-        SdpRecords.handsFree(0x00010002, config.hfpChannel),
+        if (config.advertiseHfp) SdpRecords.handsFree(0x00010002, config.hfpChannel) else null,
         SdpRecords.serialPort(0x00010003, config.sppChannel),
     )
     override var localAddress: String = "?"
@@ -113,7 +113,7 @@ class BtDongleStack(
         val out = java.io.ByteArrayOutputStream()
         val name = config.localName.toByteArray(Charsets.UTF_8).let { if (it.size > 40) it.copyOf(40) else it }
         out.write(name.size + 1); out.write(0x09); out.write(name)
-        out.write(1 + 2 * 1); out.write(0x03); out.write(Bytes.putLe16(SdpRecords.HFP_HF))
+        if (config.advertiseHfp) { out.write(1 + 2 * 1); out.write(0x03); out.write(Bytes.putLe16(SdpRecords.HFP_HF)) }
         out.write(17); out.write(0x07); out.write(SdpRecords.AA_UUID.bytes.reversedArray())
         val b = ByteArray(240)
         val d = out.toByteArray()
@@ -122,7 +122,7 @@ class BtDongleStack(
     }
 
     private fun initController() {
-        val cod = config.classOfDevice
+        val cod = config.effectiveClassOfDevice
         val steps = ArrayList<Step>()
         steps += Step("Reset", Hci.RESET, Bytes.EMPTY)
         steps += Step("Read local version", Hci.READ_LOCAL_VERSION, Bytes.EMPTY, false) { r ->
@@ -385,7 +385,7 @@ class BtDongleStack(
                 listener.onSerialChannel(ch, acl.addr)
             }
         }
-        services[config.hfpChannel] = object : RfcommServer {
+        if (config.advertiseHfp) services[config.hfpChannel] = object : RfcommServer {
             override fun onChannel(ch: RfcommChannel) = startHfpOn(acl, ch)
         }
         val mux = RfcommMux(acl.addr, ch, exec, services, log)
@@ -431,7 +431,7 @@ class BtDongleStack(
     private fun wakeNow() {
         val addr = phoneAddress ?: return
         if (stopped || state == BtDongleState.AA_CONNECTED) return
-        if (!config.connectHfp) return
+        if (config.effectiveWakeMode == WakeMode.NONE) return
         val existing = byAddr[addr]
         if (existing != null) {
             if (existing.outboundFlow) return
@@ -458,6 +458,11 @@ class BtDongleStack(
     private fun onOutboundSecure(acl: Acl) {
         if (acl.hfpStarted) return
         acl.hfpStarted = true
+        if (config.effectiveWakeMode == WakeMode.ACL_ONLY) {
+            log.log("STACK: link to ${acl.addr} is encrypted; ACL-only wake, opening no profile (calls stay on the unit's own Bluetooth)")
+            holdAclOpen(acl)
+            return
+        }
         log.log("STACK: link to ${acl.addr} is encrypted; asking its SDP for the hands-free gateway")
         val sdp = acl.l2
         sdp.connect(L2cap.PSM_SDP, SdpRfcommQuery(SdpRecords.let { Sdp.uuid16(it.HFP_AG) }, log, acl.addr) { channels ->
@@ -484,6 +489,24 @@ class BtDongleStack(
                 override fun onData(c: L2capChannel, data: ByteArray) { mux?.onData(c, data) }
                 override fun onClosed(c: L2capChannel, reason: String) { mux?.onClosed(c, reason) }
             })
+        })
+    }
+
+    /**
+     * ACL-only wake: the phone must keep seeing a connected bonded device, and an ACL link with no L2CAP channel is
+     * dropped quickly. Hold an RFCOMM multiplexer (no data channel, so no profile) open on it.
+     */
+    private fun holdAclOpen(acl: Acl) {
+        if (acl.mux != null) { log.log("STACK: ${acl.addr} already has a multiplexer open; link is held"); return }
+        acl.l2.connect(L2cap.PSM_RFCOMM, object : L2capUser {
+            var mux: RfcommMux? = null
+            override fun onOpen(c: L2capChannel) {
+                val m = newRfcommMux(acl, c, true)
+                mux = m; c.user = m; m.onOpen(c)
+                log.log("STACK: holding the link to ${acl.addr} with an idle RFCOMM multiplexer")
+            }
+            override fun onData(c: L2capChannel, data: ByteArray) { mux?.onData(c, data) }
+            override fun onClosed(c: L2capChannel, reason: String) { mux?.onClosed(c, reason) }
         })
     }
 
