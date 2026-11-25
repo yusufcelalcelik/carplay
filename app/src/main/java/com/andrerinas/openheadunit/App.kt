@@ -150,6 +150,8 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
         val settings = Settings(this)
         settings.applyFiorinoDefaults()
 
+        com.andrerinas.openheadunit.utils.ota.OtaManager.logUpdateIfAny(this)
+
         // Wi-Fi debug server: on in debug builds, off in release, until the user changes it.
         try {
             com.andrerinas.openheadunit.utils.debug.DebugControl.apply(this, settings, announce = true)

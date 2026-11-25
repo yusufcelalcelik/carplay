@@ -61,7 +61,8 @@ internal class AndroidDebugBackend(context: Context) : DebugBackend {
         return mapOf(
             "package" to app.packageName, "version" to info?.versionName,
             "versionCode" to info?.let { @Suppress("DEPRECATION") it.versionCode },
-            "debugBuild" to BuildConfig.DEBUG, "git" to BuildConfig.GIT_SHA,
+            "debugBuild" to BuildConfig.DEBUG, "git" to BuildConfig.GIT_SHA, "buildTimeMs" to BuildConfig.BUILD_TIME_MS,
+            "lastUpdateTime" to info?.lastUpdateTime, "ota" to com.andrerinas.openheadunit.utils.ota.OtaManager.status(app),
             "android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
         )
     }

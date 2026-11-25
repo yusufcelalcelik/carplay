@@ -164,6 +164,11 @@ class Settings(private val context: Context) {
             return fresh
         }
 
+    /** OTA upload/install through the debug server. On in debug builds, off in release. */
+    var fiorinoOta: Boolean
+        get() = prefs.getBoolean("fiorino-ota", com.andrerinas.openheadunit.BuildConfig.DEBUG)
+        set(value) { prefs.edit().putBoolean("fiorino-ota", value).apply() }
+
     /** Shows the live app log on the head unit itself: a log screen and, when allowed, an overlay. Off by default. */
     var fiorinoScreenLog: Boolean
         get() = prefs.getBoolean("fiorino-screen-log", false)
