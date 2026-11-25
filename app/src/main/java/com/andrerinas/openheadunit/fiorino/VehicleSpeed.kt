@@ -12,6 +12,7 @@ internal object VehicleSpeed {
     private val lock = Any()
     private val samples = HashMap<SpeedSource, SpeedSample>()
     private val derived = DerivedSpeed()
+    private val smoother = SpeedSmoother()
     private val logged = HashSet<SpeedSource>()
     private val rejectLimiter = ReasonLimiter(30_000L)
     private var firstFixLogged = false
@@ -27,7 +28,7 @@ internal object VehicleSpeed {
     fun clear() = synchronized(lock) { resetLocked(); sessionStartMs = 0L }
 
     private fun resetLocked() {
-        samples.clear(); logged.clear(); derived.reset(); delivered = false
+        samples.clear(); logged.clear(); derived.reset(); smoother.reset(); delivered = false
         firstFixLogged = false; rejectLimiter.reset()
     }
 
@@ -86,14 +87,35 @@ internal object VehicleSpeed {
         samples[sample.source] = sample
         delivered = true
         if (logged.add(sample.source)) AppLog.i("VehicleSpeed: first reading from source=${sample.source.label}")
+        syncSmoother(sample.atMs)
+    }
+
+    /** Feeds the smoother the reading the selection currently picks, once per distinct reading. */
+    private fun syncSmoother(nowMs: Long) {
+        val p = SpeedSelection.pick(samples.values, nowMs) ?: return
+        if (p.source == smoother.lastReadingSource && p.atMs == smoother.lastReadingAtMs) return
+        smoother.accept(p.kmh, p.atMs, p.source)
     }
 
     private fun pickNow(): SpeedSample? = synchronized(lock) {
         SpeedSelection.pick(samples.values, SystemClock.elapsedRealtime())
     }
 
-    fun current(): Float? = pickNow()?.kmh
+    /** The steady speed (median of three, smoothed, dropouts under 5 s held), or null. */
+    fun current(): Float? = synchronized(lock) {
+        val now = SystemClock.elapsedRealtime()
+        syncSmoother(now)
+        smoother.value(now)
+    }
     fun currentSource(): SpeedSource? = pickNow()?.source
+
+    /** Raw (unsmoothed) and smoothed speed with the source, for logs and /status. */
+    fun snapshot(): SpeedSnapshot = synchronized(lock) {
+        val now = SystemClock.elapsedRealtime()
+        syncSmoother(now)
+        val p = SpeedSelection.pick(samples.values, now)
+        SpeedSnapshot(p?.kmh, smoother.value(now), p?.source, p?.let { now - it.atMs })
+    }
 
     fun availability(): SpeedAvailability = synchronized(lock) {
         val now = SystemClock.elapsedRealtime()

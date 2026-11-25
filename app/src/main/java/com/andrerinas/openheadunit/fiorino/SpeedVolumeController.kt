@@ -20,6 +20,9 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
     enum class Output { ANDROID, MICRONTEK, UNAVAILABLE }
 
     companion object {
+        /** Short enough for the 2 s stability and 1.5 s step rules of [BoostHysteresis] to be honoured. */
+        private const val TICK_MS = 500L
+        private const val DEBUG_LOG_INTERVAL_MS = 5000L
         @Volatile var output: Output? = null
             private set
     }
@@ -51,6 +54,8 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                 AppLog.i("Fiorino speed volume output: $output")
                 var androidPolicy: SpeedVolumePolicy? = null
                 var microntekPolicy: MicrontekVolumePolicy? = null
+                val hysteresis = BoostHysteresis()
+                val debugLimiter = ReasonLimiter(DEBUG_LOG_INTERVAL_MS)
 
                 fun restore() {
                     try {
@@ -69,6 +74,7 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                     } finally {
                         androidPolicy = null
                         microntekPolicy = null
+                        hysteresis.reset()
                     }
                 }
 
@@ -84,13 +90,19 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                 restore()
                             } else {
                                 val speed = VehicleSpeed.current()
-                                val boost = settings.speedVolumeBoost
                                 val referenceSpeed = settings.speedVolumeFullBoostKmh
+                                val nowMs = android.os.SystemClock.elapsedRealtime()
+                                val wanted = SpeedVolumePolicy.boostAt(speed, settings.speedVolumeBoost, referenceSpeed)
+                                val boost = hysteresis.update(nowMs, speed, wanted)
+                                if (debugLimiter.allow("speed", nowMs) > 0) {
+                                    val snap = VehicleSpeed.snapshot()
+                                    AppLog.d("Fiorino speed volume: raw km/h=${snap.rawKmh} smoothed km/h=${snap.smoothedKmh} " +
+                                        "(${snap.source?.label}) wanted step=$wanted applied step=$boost")
+                                }
                                 if (microntek != null) {
                                     val policy = microntekPolicy ?: MicrontekVolumePolicy().also { microntekPolicy = it }
                                     val reading = microntek.read()
-                                    val next = policy.next(reading, microntek.maximum,
-                                        SpeedVolumePolicy.boostAt(speed, boost, referenceSpeed))
+                                    val next = policy.next(reading, microntek.maximum, boost)
                                     if (next != null) {
                                         ensureActive()
                                         microntek.write(next)
@@ -100,8 +112,7 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                 } else if (!audio.isVolumeFixed) {
                                     val policy = androidPolicy ?: SpeedVolumePolicy().also { androidPolicy = it }
                                     val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                    val next = policy.next(current, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
-                                        speed, boost, referenceSpeed)
+                                    val next = policy.nextForBoost(current, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), boost)
                                     if (current != next) {
                                         ensureActive()
                                         audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
@@ -111,7 +122,7 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                 }
                             }
                         }
-                        delay(2000)
+                        delay(TICK_MS)
                     }
                 } catch (e: CancellationException) {
                     throw e

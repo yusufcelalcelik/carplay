@@ -9,7 +9,11 @@ internal class SpeedVolumePolicy {
     private var offset = 0
     private var initialized = false
 
-    fun next(current: Int, maximum: Int, speedKmh: Float?, boostSteps: Int, fullBoostSpeedKmh: Int = 90): Int {
+    fun next(current: Int, maximum: Int, speedKmh: Float?, boostSteps: Int, fullBoostSpeedKmh: Int = 90): Int =
+        nextForBoost(current, maximum, boostAt(speedKmh, boostSteps, fullBoostSpeedKmh))
+
+    /** Same as [next] with the boost step already decided (for example by [BoostHysteresis]). */
+    fun nextForBoost(current: Int, maximum: Int, boost: Int): Int {
         if (!initialized) {
             base = current
             lastApplied = current
@@ -19,7 +23,6 @@ internal class SpeedVolumePolicy {
             // A volume key changes the user's base, even while compensation is active.
             base = if (current == 0) 0 else (current - offset).coerceAtLeast(1)
         }
-        val boost = boostAt(speedKmh, boostSteps, fullBoostSpeedKmh)
         val target = if (base == 0) 0 else (base + boost).coerceIn(0, maximum)
         lastApplied = when {
             target > current -> current + 1
