@@ -157,6 +157,12 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
             AppLog.w("App: failed to start the Wi-Fi debug server: ${e.message}")
         }
 
+        try {
+            com.andrerinas.openheadunit.utils.ScreenLogControl.apply(this, settings)
+        } catch (e: Exception) {
+            AppLog.w("App: on-screen log unavailable: ${e.message}")
+        }
+
         // Root support
         component.suExecutor.register()
         if (Build.VERSION.SDK_INT >= 26)

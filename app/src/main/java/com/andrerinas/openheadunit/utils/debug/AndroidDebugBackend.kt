@@ -12,7 +12,11 @@ import com.andrerinas.openheadunit.BuildConfig
 import com.andrerinas.openheadunit.aap.AapService
 import com.andrerinas.openheadunit.connection.CommManager
 import com.andrerinas.openheadunit.connection.ConnectionStageTracker
+import com.andrerinas.openheadunit.fiorino.ClockSkew
+import com.andrerinas.openheadunit.fiorino.ClockSkewPolicy
 import com.andrerinas.openheadunit.fiorino.GpsHealth
+import com.andrerinas.openheadunit.fiorino.SystemVolume
+import com.andrerinas.openheadunit.utils.ScreenLogControl
 import com.andrerinas.openheadunit.fiorino.SpeedVolumeController
 import com.andrerinas.openheadunit.fiorino.VehicleSpeed
 import com.andrerinas.openheadunit.utils.AutoDiagnostics
@@ -30,6 +34,7 @@ import java.util.concurrent.TimeUnit
 internal class AndroidDebugBackend(context: Context) : DebugBackend {
     private val app = context.applicationContext
     private val startedAtMs = SystemClock.elapsedRealtime()
+    private val volume = SystemVolume(app)
 
     override fun status(): Map<String, Any?> {
         val now = SystemClock.elapsedRealtime()
@@ -39,6 +44,11 @@ internal class AndroidDebugBackend(context: Context) : DebugBackend {
         s["connection"] = connection()
         s["wifi"] = wifi()
         s["speed"] = speed(now)
+        s["volume"] = volume.status().toMap()
+        s["clock"] = clock()
+        s["clockSkewMs"] = ClockSkew.snapshot(now)?.skewMs
+        s["screenLog"] = mapOf("enabled" to com.andrerinas.openheadunit.App.provide(app).settings.fiorinoScreenLog,
+            "overlayAllowed" to ScreenLogControl.canDrawOverlays(app))
         s["usb"] = usb()
         s["adb"] = AdbProbe.last?.toMap() ?: "henüz denenmedi"
         s["log"] = mapOf("ringLines" to LogRing.since(0).second.size, "dirs" to logDirs().map { it.path },
@@ -101,6 +111,12 @@ internal class AndroidDebugBackend(context: Context) : DebugBackend {
         )
     }
 
+    private fun clock(): Map<String, Any?> {
+        val snap = ClockSkew.snapshot()
+        return mapOf("skewMs" to snap?.skewMs, "measuredAgoMs" to snap?.ageMs, "source" to snap?.source,
+            "text" to ClockSkewPolicy.statusText(snap?.skewMs), "note" to "skewMs = GPS UTC - sistem saati (pozitif: teyp geride)")
+    }
+
     private fun usb(): Any = try {
         val um = app.getSystemService(Context.USB_SERVICE) as UsbManager
         um.deviceList.values.map { d ->
@@ -111,11 +127,33 @@ internal class AndroidDebugBackend(context: Context) : DebugBackend {
         }
     } catch (e: Exception) { "okunamadı: ${e.message}" }
 
-    override fun action(name: String): Pair<Boolean, String> {
+    override fun action(name: String, params: Map<String, String>): Pair<Boolean, String> {
         com.andrerinas.openheadunit.utils.AppLog.i("DebugServer: action $name")
         return when (name) {
             "transfer-logs" -> { AutoDiagnostics.transferLogsNow(); true to "aktarma istendi (flash bellek yoksa sonuç ayarlar sayfasında görünür)" }
             "adb-probe" -> { val r = AdbProbe.run(); true to r.verdict }
+            "volume" -> {
+                val step = params["step"]?.trim()?.toIntOrNull() ?: return false to "step=N gerekli"
+                volume.setStep(step, null)
+            }
+            "volume-up" -> volume.setStep(null, +1)
+            "volume-down" -> volume.setStep(null, -1)
+            "mute" -> when (params["on"]?.trim()) {
+                "1", "true", "on" -> volume.setMute(true)
+                "0", "false", "off" -> volume.setMute(false)
+                else -> false to "on=1|0 gerekli"
+            }
+            "screen-log" -> {
+                val on = when (params["on"]?.trim()) { "1", "true", "on" -> true; "0", "false", "off" -> false
+                    else -> return false to "on=1|0 gerekli" }
+                val settings = com.andrerinas.openheadunit.App.provide(app).settings
+                settings.fiorinoScreenLog = on
+                ScreenLogControl.apply(app, settings)
+                true to "ekranda log ${if (on) "açık" else "kapalı"}" +
+                    if (on && !ScreenLogControl.canDrawOverlays(app)) " (üstte gösterim izni verilmemiş: yalnızca log ekranı)" else ""
+            }
+            "screen-log-open" -> true to ScreenLogControl.openScreen(app)
+            "overlay-permission" -> true to ScreenLogControl.openOverlayPermission(app)
             "reconnect" -> onMain { it.debugReconnect() }
             "restart-wifi-direct" -> onMain { it.debugRestartWifiDirect() }
             else -> false to "bilinmeyen işlem"

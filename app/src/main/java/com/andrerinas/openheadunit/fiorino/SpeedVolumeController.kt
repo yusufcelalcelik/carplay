@@ -44,13 +44,29 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
         worker = scope.launch(Dispatchers.IO) {
             // Finish restoring the previous session before a reconnect can take over the volume.
             ownership.withLock {
-                val microntek = runCatching { MicrontekVolume.open(appContext) }.getOrElse {
-                    AppLog.i("Fiorino speed volume: Microntek probe unavailable (${it.javaClass.simpleName})")
-                    null
+                var microntekNote = ""
+                val microntek = runCatching { MicrontekVolume.probe(appContext) }.getOrElse {
+                    MicrontekVolume.Probe.Unavailable("probe failed (${it.javaClass.simpleName})")
+                }.let { p ->
+                    when (p) {
+                        is MicrontekVolume.Probe.Ok -> p.volume.also { microntekNote = it.describe() }
+                        is MicrontekVolume.Probe.Unavailable -> { microntekNote = p.reason; null }
+                    }
                 }
                 ensureActive()
                 output = if (microntek != null) Output.MICRONTEK
                     else if (audio.isVolumeFixed) Output.UNAVAILABLE else Output.ANDROID
+                logProbe(microntek, microntekNote)
+                if (microntek != null && audio.mode == AudioManager.MODE_NORMAL) {
+                    // A previous process that died while boosting leaves the amplifier above the knob
+                    // and nothing else would ever lower it: put the amplifier back on the knob position.
+                    try {
+                        val reading = microntek.read()
+                        if (!reading.muted && reading.step > 0) microntek.write(reading.step)
+                    } catch (e: Exception) {
+                        AppLog.w("Fiorino speed volume: could not sync the amplifier to the knob: ${e.message}")
+                    }
+                }
                 AppLog.i("Fiorino speed volume output: $output")
                 var androidPolicy: SpeedVolumePolicy? = null
                 var microntekPolicy: MicrontekVolumePolicy? = null
@@ -135,6 +151,23 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                 }
             }
         }
+    }
+
+    /** One line: which path is available, the maximum, the current step and the mute state. */
+    private fun logProbe(microntek: MicrontekVolume?, note: String) {
+        val line = try {
+            if (microntek != null) {
+                val r = microntek.read()
+                VolumeSteps.probeLine(VolumePath.MICRONTEK, microntek.maximum, r.step, microntek.muteState(), note)
+            } else {
+                VolumeSteps.probeLine(if (audio.isVolumeFixed) VolumePath.NONE else VolumePath.ANDROID,
+                    audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                    null, "Microntek unavailable: $note")
+            }
+        } catch (e: Exception) {
+            "Fiorino volume probe: read failed (${e.javaClass.simpleName}) $note"
+        }
+        AppLog.i(line)
     }
 
     fun stop() {

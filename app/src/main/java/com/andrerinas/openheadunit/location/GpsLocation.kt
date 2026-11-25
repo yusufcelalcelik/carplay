@@ -16,6 +16,7 @@ import android.os.SystemClock
 import androidx.core.content.PermissionChecker
 import com.andrerinas.openheadunit.App
 import com.andrerinas.openheadunit.contract.LocationUpdateIntent
+import com.andrerinas.openheadunit.fiorino.ClockSkew
 import com.andrerinas.openheadunit.fiorino.GpsHealth
 import com.andrerinas.openheadunit.fiorino.NmeaRmc
 import com.andrerinas.openheadunit.fiorino.VehicleSpeed
@@ -85,7 +86,9 @@ class GpsLocation constructor(private val context: Context): LocationListener {
                     // Refresh only the outgoing copy. Advancing lastGpsFixAtMs here would let
                     // repeated resends keep a dead GPS fix alive beyond the stale-fix cutoff.
                     val refreshed = Location(fix).apply {
-                        time = System.currentTimeMillis()
+                        // The fix's own GPS time moved on by the monotonic time since it arrived: the unit's
+                        // wall clock can be an hour off and must not leak into the position sent to the phone.
+                        time = fix.time + ageMs
                         // Both the monotonic clock and Location's setter were added in API 17.
                         // API 16 still resends with wall time; lack of nanos must not disable it.
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
@@ -133,6 +136,7 @@ class GpsLocation constructor(private val context: Context): LocationListener {
             GpsHealth.active = true
             GpsHealth.permission = true
             GpsHealth.providerEnabled = providerEnabled
+            ClockSkew.beginSession()
             registerStatusListeners()
             handler.postDelayed(noFixDiagnostic, NO_FIX_REPORT_MS)
             AppLog.i("GpsLocation: subscribed to GPS_PROVIDER every ${UPDATE_INTERVAL_MS}ms, provider enabled=$providerEnabled")
@@ -172,6 +176,7 @@ class GpsLocation constructor(private val context: Context): LocationListener {
         }
         GpsHealth.lastFixElapsedMs = SystemClock.elapsedRealtime()
         VehicleSpeed.update(location)
+        ClockSkew.onFixTime(context, location.time)
         lastGpsFix = location
         lastGpsFixAtMs = SystemClock.elapsedRealtime()
         // Reset here rather than in the resend's fresh branch: on a healthy chip that branch never
@@ -259,6 +264,7 @@ class GpsLocation constructor(private val context: Context): LocationListener {
     private fun onNmea(sentence: String) {
         GpsHealth.nmeaSentences++
         NmeaRmc.parseSpeedKmh(sentence)?.let(VehicleSpeed::updateFromNmea)
+        NmeaRmc.parseUtcMillis(sentence)?.let { ClockSkew.onNmea(context, it) }
     }
 
     fun stop() {

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
 import android.location.LocationManager
+import android.os.SystemClock
 import androidx.core.content.PermissionChecker
 
 /**
@@ -27,15 +28,24 @@ object LocationHolder {
     @Volatile
     private var lastFix: Location? = null
 
-    /** Feed a fresh fix from either GPS source. Keeps the newest by timestamp. */
+    /** When [lastFix] arrived, on the monotonic clock: freshness never depends on the unit's wall clock. */
+    @Volatile
+    private var lastFixAtElapsedMs = 0L
+
+    /**
+     * Feed a fresh fix from either GPS source. Callers hand over live fixes in arrival order, so the latest
+     * wins: ordering by [Location.time] let a fix stamped by an hour-fast wall clock block every real one.
+     */
     fun update(location: Location?) {
         if (location == null) return
         if (location.latitude == 0.0 && location.longitude == 0.0) return
-        val previous = lastFix
-        if (previous == null || location.time >= previous.time) {
-            lastFix = location
-        }
+        lastFixAtElapsedMs = SystemClock.elapsedRealtime()
+        lastFix = location
     }
+
+    private fun ageMs(location: Location, now: Long): Long =
+        if (location === lastFix) FixAge.sinceReceipt(now, lastFixAtElapsedMs)
+        else FixAge.ofCached(now, location.elapsedRealtimeNanos, System.currentTimeMillis(), location.time)
 
     /**
      * The freshest known fix within [maxAgeMs], or null if none / too stale.
@@ -47,9 +57,9 @@ object LocationHolder {
         if (context != null) {
             bestEffortDeviceFix(context)?.let { candidates.add(it) }
         }
-        val newest = candidates.maxByOrNull { it.time } ?: return null
-        val age = System.currentTimeMillis() - newest.time
-        return if (age in 0..maxAgeMs) newest else newest.takeIf { maxAgeMs <= 0 }
+        val now = SystemClock.elapsedRealtime()
+        val newest = candidates.minByOrNull { ageMs(it, now) } ?: return null
+        return if (ageMs(newest, now) <= maxAgeMs) newest else newest.takeIf { maxAgeMs <= 0 }
     }
 
     /**
@@ -61,13 +71,14 @@ object LocationHolder {
      * using its own location.
      */
     fun currentGpsFix(context: Context, maxAgeMs: Long = MAX_AGE_MS): Location? {
+        val now = SystemClock.elapsedRealtime()
         val newest = listOfNotNull(
             lastFix?.takeIf { it.provider == LocationManager.GPS_PROVIDER },
             bestEffortFix(context, listOf(LocationManager.GPS_PROVIDER))
-        ).maxByOrNull { it.time } ?: return null
-        // <= rather than in 0..: system clocks on these units routinely lag GPS time, which makes
-        // a live fix look future-dated. A negative age means clock skew, not staleness.
-        return newest.takeIf { System.currentTimeMillis() - newest.time <= maxAgeMs }
+        ).minByOrNull { ageMs(it, now) } ?: return null
+        // Aged on the monotonic clock: the unit's wall clock can be an hour off either way, which made a
+        // live fix look future-dated (fine) or an hour old (rejected).
+        return newest.takeIf { ageMs(it, now) <= maxAgeMs }
     }
 
     /**

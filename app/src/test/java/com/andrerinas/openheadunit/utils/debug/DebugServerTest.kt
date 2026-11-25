@@ -9,9 +9,10 @@ import java.net.Socket
 
 class DebugServerTest {
     private val actions = ArrayList<String>()
+    private val actionParams = ArrayList<Map<String, String>>()
     private val backend = object : DebugBackend {
         override fun status() = mapOf("ok" to true, "speed" to mapOf("rawKmh" to 50f, "smoothedKmh" to 48.5f, "source" to "gps"))
-        override fun action(name: String): Pair<Boolean, String> { actions += name; return true to "done" }
+        override fun action(name: String, params: Map<String, String>): Pair<Boolean, String> { actions += name; actionParams += params; return true to "done" }
         override fun logFiles(): List<File> = listOf(tmp)
         override fun logcat(maxLines: Int) = "logcat $maxLines"
         override fun tail(n: Int) = LogRing.since(0).second.takeLast(n)
@@ -59,6 +60,18 @@ class DebugServerTest {
         val ok = get("/action/reconnect", method = "POST")
         assertTrue(ok.startsWith("HTTP/1.1 200")); assertTrue(ok.contains("\"ok\":true"))
         assertEquals(listOf("reconnect"), actions)
+    }
+
+    @Test fun `volume and mute actions carry their query to the backend`() {
+        assertTrue(server.start(0))
+        assertTrue(get("/action/volume?step=12", method = "POST").contains("\"ok\":true"))
+        assertTrue(get("/action/volume-up", method = "POST").startsWith("HTTP/1.1 200"))
+        assertTrue(get("/action/volume-down", method = "POST").startsWith("HTTP/1.1 200"))
+        assertTrue(get("/action/mute?on=1", method = "POST").startsWith("HTTP/1.1 200"))
+        assertTrue(get("/action/screen-log?on=0", method = "POST").startsWith("HTTP/1.1 200"))
+        assertEquals(listOf("volume", "volume-up", "volume-down", "mute", "screen-log"), actions)
+        assertEquals("12", actionParams[0]["step"]); assertEquals("1", actionParams[3]["on"]); assertEquals("0", actionParams[4]["on"])
+        assertTrue(get("/action/volume?step=12").startsWith("HTTP/1.1 405"))
     }
 
     @Test fun `no route runs a shell`() {

@@ -27,6 +27,12 @@ pre{margin:0;white-space:pre-wrap;word-break:break-all;font:11px monospace}
 <button onclick="act('restart-wifi-direct')">Wi-Fi Direct yeniden başlat</button>
 <button onclick="act('transfer-logs')">Logları flash belleğe aktar</button>
 <button onclick="act('adb-probe')">adb TCP dene</button>
+<p><b>Ses</b> <input id=vs maxlength=3 style="width:44px" placeholder="adım">
+<button onclick="act('volume?step='+q('vs').value)">Ayarla</button>
+<button onclick="act('volume-down')">−</button><button onclick="act('volume-up')">+</button>
+<button onclick="act('mute?on=1')">Sessiz</button><button onclick="act('mute?on=0')">Sesi aç</button></p>
+<p><b>Ekranda log</b> <button onclick="act('screen-log?on=1')">Aç</button><button onclick="act('screen-log?on=0')">Kapat</button>
+<button onclick="act('screen-log-open')">Log ekranını aç</button><button onclick="act('overlay-permission')">Üstte gösterim izni</button></p>
 <p><a class=b id=zip>Log ZIP indir</a> <a class=b id=lc target=_blank>logcat</a> <a class=b id=tail target=_blank>Son 500 satır</a></p>
 <pre id=res></pre></section>
 <section style="grid-column:1/-1"><h2>Canlı log <button class=r onclick="clr()">Temizle</button></h2><pre id=log></pre></section>

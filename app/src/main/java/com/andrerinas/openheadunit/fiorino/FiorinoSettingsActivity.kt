@@ -53,6 +53,8 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Back from the overlay permission screen: show the overlay if it was granted meanwhile.
+        com.andrerinas.openheadunit.utils.ScreenLogControl.apply(this, settings)
         updatePreferences()
     }
 
@@ -195,6 +197,22 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             if (on && !DebugControl.running) ToastUtils.showToast(this, "Wi-Fi hata ayıklama açılamadı. Port kullanımda olabilir.", Toast.LENGTH_LONG, force = true)
             updatePreferences()
         })
+        advanced.add(SettingItem.ToggleSettingEntry("screenLog", R.string.fiorino_screen_log, R.string.fiorino_screen_log_help,
+            settings.fiorinoScreenLog) { on ->
+            settings.fiorinoScreenLog = on
+            com.andrerinas.openheadunit.utils.ScreenLogControl.apply(this, settings)
+            updatePreferences()
+        })
+        advanced.add(SettingItem.SettingEntry("screenLogOpen", R.string.fiorino_screen_log_open, "") {
+            com.andrerinas.openheadunit.utils.ScreenLogControl.openScreen(this)
+        })
+        if (settings.fiorinoScreenLog && !com.andrerinas.openheadunit.utils.ScreenLogControl.canDrawOverlays(this)) {
+            advanced.add(SettingItem.SettingEntry("overlayPermission", R.string.fiorino_overlay_permission,
+                getString(R.string.fiorino_overlay_permission_hint)) {
+                val message = com.andrerinas.openheadunit.utils.ScreenLogControl.openOverlayPermission(this)
+                ToastUtils.showToast(this, message, Toast.LENGTH_LONG, force = true)
+            })
+        }
         advanced.add(SettingItem.ToggleSettingEntry("usbLog", R.string.fiorino_usb_log, R.string.fiorino_usb_log_help,
             settings.fiorinoUsbLog) { on ->
             settings.fiorinoUsbLog = on
@@ -248,8 +266,14 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             SpeedStatusKind.NO_SOURCE -> getString(R.string.fiorino_speed_none)
             SpeedStatusKind.WAITING -> getString(R.string.fiorino_speed_gps_waiting)
         }
+        val clockSkew = ClockSkew.snapshot()?.takeIf { it.ageMs <= 120_000L }?.skewMs
+        val clockText = clockSkew?.let { skew ->
+            ClockSkewPolicy.statusText(skew)?.let {
+                getString(if (skew > 0) R.string.fiorino_clock_behind else R.string.fiorino_clock_ahead, ClockSkewPolicy.durationText(skew))
+            }
+        }
         advanced.add(SettingItem.InfoBanner("speedStatus", R.string.fiorino_speed_volume,
-            "${getString(volumeOutput)} · $speedStatus"))
+            "${getString(volumeOutput)} · $speedStatus" + (clockText?.let { " · $it" } ?: "")))
         advanced.add(SettingItem.SliderSettingEntry("speedBoost", R.string.fiorino_speed_boost,
             "${settings.speedVolumeBoost}", settings.speedVolumeBoost.toFloat(), 0f, 6f, 1f) {
             settings.speedVolumeBoost = it.toInt()

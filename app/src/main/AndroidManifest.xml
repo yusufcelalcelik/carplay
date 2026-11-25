@@ -124,6 +124,7 @@
         </activity>
         <activity android:name=".fiorino.BluetoothSetupActivity" android:theme="@style/AppTheme.Fullscreen" android:exported="false" />
         <activity android:name=".fiorino.FiorinoSettingsActivity" android:theme="@style/AppTheme.Fullscreen" android:exported="false" />
+        <activity android:name=".utils.ScreenLogActivity" android:theme="@style/AppTheme.Fullscreen" android:exported="false" />
         <activity
             android:name=".aap.AapProjectionActivity"
             android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"

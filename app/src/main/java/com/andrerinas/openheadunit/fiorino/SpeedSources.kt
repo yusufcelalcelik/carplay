@@ -121,8 +121,8 @@ internal object SpeedAvailabilityPolicy {
 internal object NmeaRmc {
     private const val KNOT_KMH = 1.852f
 
-    /** @return km/h, or null for any other sentence, a void fix, an empty speed or a bad checksum. */
-    fun parseSpeedKmh(sentence: String?): Float? {
+    /** The comma separated fields of a checksum-valid RMC sentence (without `$` and checksum), or null. */
+    private fun fields(sentence: String?): List<String>? {
         val line = sentence?.trim() ?: return null
         if (line.length < 7 || line[0] != '$' || !line.substring(3, 6).equals("RMC")) return null
         val star = line.indexOf('*')
@@ -131,11 +131,45 @@ internal object NmeaRmc {
             val expected = line.substring(star + 1).take(2).toIntOrNull(16) ?: return null
             if (body.fold(0) { acc, c -> acc xor c.code } != expected) return null
         }
-        val f = body.split(',')
+        return body.split(',')
+    }
+
+    /** @return km/h, or null for any other sentence, a void fix, an empty speed or a bad checksum. */
+    fun parseSpeedKmh(sentence: String?): Float? {
+        val f = fields(sentence) ?: return null
         if (f.size < 8 || f[2] != "A") return null
         val knots = f[7].toFloatOrNull() ?: return null
         val kmh = knots * KNOT_KMH
         return kmh.takeIf { it.isFinite() && it in 0f..CanSpeedParser.MAX_KMH }
+    }
+
+    /**
+     * The UTC instant (epoch milliseconds) the satellites report in a valid RMC sentence: time of day
+     * `hhmmss(.sss)` and date `ddmmyy`. Null for any other sentence, a void fix or an impossible date.
+     */
+    fun parseUtcMillis(sentence: String?): Long? {
+        val f = fields(sentence) ?: return null
+        if (f.size < 10 || f[2] != "A") return null
+        val time = f[1]
+        val date = f[9]
+        if (time.length < 6 || date.length != 6 || !time.take(6).all { it.isDigit() } || !date.all { it.isDigit() }) return null
+        val hour = time.substring(0, 2).toInt()
+        val minute = time.substring(2, 4).toInt()
+        val second = time.substring(4, 6).toInt()
+        val fraction = if (time.length > 7 && time[6] == '.') time.substring(7).takeIf { it.all(Char::isDigit) } else ""
+        val millis = ((fraction ?: return null) + "000").take(3).toInt()
+        val day = date.substring(0, 2).toInt()
+        val month = date.substring(2, 4).toInt()
+        val year = 2000 + date.substring(4, 6).toInt()
+        if (hour > 23 || minute > 59 || second > 60 || day !in 1..31 || month !in 1..12) return null
+        val cal = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"))
+        cal.isLenient = false
+        cal.clear()
+        return try {
+            cal.set(year, month - 1, day, hour, minute, second.coerceAtMost(59))
+            cal.set(java.util.Calendar.MILLISECOND, millis)
+            cal.timeInMillis
+        } catch (_: IllegalArgumentException) { null }
     }
 }
 

@@ -8,6 +8,9 @@
 #
 # Komutlar: stream (varsayilan) | status | tail [N] | zip | logcat | adb | open
 #           | action reconnect|restart-wifi-direct|transfer-logs|adb-probe
+#           | vol N|up|down   (teyp sesi: adim N, bir adim yukari/asagi)
+#           | mute on|off     (sessiz)
+#           | screenlog on|off|open|perm   (teyp ekraninda log: anahtar, log ekrani, ustte gosterim izni)
 # Ortam: FIORINO_IP, FIORINO_PIN
 set -u
 PORT=8765
@@ -15,7 +18,7 @@ IP="${FIORINO_IP:-}"
 PIN="${FIORINO_PIN:-}"
 TYPE="_fiorinodebug._tcp"
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while getopts "i:p:h" opt; do
   case "$opt" in
@@ -93,6 +96,33 @@ case "$CMD" in
   action)
     [ $# -ge 1 ] || { echo "Kullanım: action reconnect|restart-wifi-direct|transfer-logs|adb-probe" >&2; exit 1; }
     get -X POST "$BASE/action/$1" | pretty
+    ;;
+  vol)
+    case "${1:-}" in
+      up) path="volume-up" ;;
+      down) path="volume-down" ;;
+      ''|*[!0-9]*) echo "Kullanım: vol N|up|down" >&2; exit 1 ;;
+      *) path="volume?step=$1" ;;
+    esac
+    get -X POST "$BASE/action/$path" | pretty
+    ;;
+  mute)
+    case "${1:-}" in
+      on) v=1 ;;
+      off) v=0 ;;
+      *) echo "Kullanım: mute on|off" >&2; exit 1 ;;
+    esac
+    get -X POST "$BASE/action/mute?on=$v" | pretty
+    ;;
+  screenlog)
+    case "${1:-}" in
+      on) path="screen-log?on=1" ;;
+      off) path="screen-log?on=0" ;;
+      open) path="screen-log-open" ;;
+      perm) path="overlay-permission" ;;
+      *) echo "Kullanım: screenlog on|off|open|perm" >&2; exit 1 ;;
+    esac
+    get -X POST "$BASE/action/$path" | pretty
     ;;
   adb)
     # Teypin adbd'si TCP'de dinliyorsa dogrudan baglan.

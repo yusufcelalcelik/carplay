@@ -19,8 +19,8 @@ import java.util.zip.ZipOutputStream
 /** What the server needs from the app. Implemented over Android in [AndroidDebugBackend], faked in tests. */
 interface DebugBackend {
     fun status(): Map<String, Any?>
-    /** @return (ok, message). Only names in [DebugServer.ACTIONS] are ever passed. */
-    fun action(name: String): Pair<Boolean, String>
+    /** @return (ok, message). Only names in [DebugServer.ACTIONS] are ever passed; [params] is the query string. */
+    fun action(name: String, params: Map<String, String> = emptyMap()): Pair<Boolean, String>
     fun logFiles(): List<File>
     fun logcat(maxLines: Int): String
     /** The newest [n] log lines, older ones read from the log files when the in-memory ring is short. */
@@ -35,7 +35,8 @@ interface DebugBackend {
 class DebugServer(private val backend: DebugBackend, private val pin: String) {
     companion object {
         const val PORT = 8765
-        val ACTIONS = listOf("reconnect", "restart-wifi-direct", "transfer-logs", "adb-probe")
+        val ACTIONS = listOf("reconnect", "restart-wifi-direct", "transfer-logs", "adb-probe",
+            "volume", "volume-up", "volume-down", "mute", "screen-log", "screen-log-open", "overlay-permission")
         private const val READ_DEADLINE_MS = 5000L
         private const val MAX_STREAMS = 3
         private const val HEARTBEAT_MS = 15_000L
@@ -134,7 +135,7 @@ class DebugServer(private val backend: DebugBackend, private val pin: String) {
             if (req.method != "POST") return text(c, 405, "POST only", "Allow: POST\r\n")
             val name = path.removePrefix("/action/")
             if (name !in ACTIONS) return text(c, 404, "Unknown action. Known: ${ACTIONS.joinToString()}")
-            val (ok, message) = backend.action(name)
+            val (ok, message) = backend.action(name, req.query)
             return reply(c, 200, "application/json; charset=utf-8", DebugHttp.Json.render(mapOf("action" to name, "ok" to ok, "message" to message)))
         }
         if (req.method != "GET" && req.method != "HEAD") return text(c, 405, "GET only", "Allow: GET\r\n")

@@ -164,6 +164,11 @@ class Settings(private val context: Context) {
             return fresh
         }
 
+    /** Shows the live app log on the head unit itself: a log screen and, when allowed, an overlay. Off by default. */
+    var fiorinoScreenLog: Boolean
+        get() = prefs.getBoolean("fiorino-screen-log", false)
+        set(value) { prefs.edit().putBoolean("fiorino-screen-log", value).apply() }
+
     /** Writes the app log to a USB flash drive when one is plugged in, for units with no adb. */
     var fiorinoUsbLog: Boolean
         get() = prefs.getBoolean("fiorino-usb-log", false)
