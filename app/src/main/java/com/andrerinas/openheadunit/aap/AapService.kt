@@ -3648,6 +3648,23 @@ class AapService : Service() {
         }
     }
 
+    /** Debug server action, main thread: re-arm wireless as a saved setting would and re-check USB. */
+    internal fun debugReconnect(): String {
+        if (commManager.isBusy) return "oturum zaten açık"
+        startWirelessForSettings()
+        usbLauncherManager.checkAlreadyConnected(force = true, userRequested = true)
+        return "yeniden bağlanma başlatıldı"
+    }
+
+    /** Debug server action, main thread: tear the wireless stack (Wi-Fi Direct group included) down and rebuild it. */
+    internal fun debugRestartWifiDirect(): String {
+        if (commManager.isBusy) return "oturum açıkken yapılmaz"
+        wifiLauncherManager.liftUserCancel("the debug server asked for a restart")
+        wifiLauncherManager.stop(WifiLauncherStopSequence.LAST)
+        wifiLauncherManager.setActiveFromSettings(force = true, userRequested = true)
+        return "Wi-Fi Direct yeniden başlatıldı"
+    }
+
     private fun startWirelessForSettings() {
         releaseParkedHct()
         // Asked for from the UI, so the user is present: release the boot-loop pause

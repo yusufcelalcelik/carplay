@@ -40,6 +40,10 @@ object UsbLogWriter {
         private set
     @Volatile var handoverListener: HandoverListener? = null
 
+    /** The folder the log is being written to right now (drive or internal), for the debug page. */
+    @Volatile var activeDir: File? = null
+        private set
+
     /**
      * Whether the log is also kept on internal storage while no drive is present. Set from
      * [Settings.fiorinoDiagnosticLogging] by [AutoDiagnostics]; off, only a drive is written to
@@ -150,6 +154,7 @@ object UsbLogWriter {
                 out.write("# ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} ${Build.DISPLAY}\n")
                 out.flush()
             }
+            activeDir = dir
             status = if (onDrive) "Yazıyor: ${dir.path}" else "Dahili belleğe yazıyor: ${dir.path}"
             Sink(file, fos, out, onDrive, existing)
         } catch (e: Exception) {

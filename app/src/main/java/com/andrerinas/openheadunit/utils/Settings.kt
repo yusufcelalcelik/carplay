@@ -149,6 +149,21 @@ class Settings(private val context: Context) {
         get() = prefs.getInt("fiorino-speed-volume-full-boost-kmh", 90).coerceIn(30, 150)
         set(value) { prefs.edit().putInt("fiorino-speed-volume-full-boost-kmh", value.coerceIn(30, 150)).apply() }
 
+    /** Wi-Fi debug server (port 8765, PIN protected). On in debug builds, off in release. */
+    var fiorinoWifiDebug: Boolean
+        get() = prefs.getBoolean("fiorino-wifi-debug", com.andrerinas.openheadunit.BuildConfig.DEBUG)
+        set(value) { prefs.edit().putBoolean("fiorino-wifi-debug", value).apply() }
+
+    /** The four digit PIN of the debug server, made on first use and kept so a saved script keeps working. */
+    val fiorinoWifiDebugPin: String
+        get() {
+            val saved = prefs.getString("fiorino-wifi-debug-pin", null)
+            if (com.andrerinas.openheadunit.utils.debug.DebugHttp.isValidPin(saved)) return saved!!
+            val fresh = com.andrerinas.openheadunit.utils.debug.DebugHttp.newPin()
+            prefs.edit().putString("fiorino-wifi-debug-pin", fresh).apply()
+            return fresh
+        }
+
     /** Writes the app log to a USB flash drive when one is plugged in, for units with no adb. */
     var fiorinoUsbLog: Boolean
         get() = prefs.getBoolean("fiorino-usb-log", false)

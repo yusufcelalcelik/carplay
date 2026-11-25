@@ -1223,6 +1223,7 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
                 }
             }
             discoveredInterface = iface
+            com.andrerinas.openheadunit.utils.debug.DebugInfo.p2pGroup(ssid, psk, iface)
             // [BUG_FIX] The hand-typed address is applied after every rung, not before them. It
             // used to win the chain outright, so a value for the wrong interface was announced over
             // an address the hardware had reported and the phone could never find the network - and
@@ -3430,6 +3431,7 @@ class WifiDirectManager(private val context: Context) : WifiP2pManager.Connectio
     fun stop(keepGroup: Boolean = false) {
         AppLog.i("WifiDirectManager: Stopping and cleaning up...")
         WifiBandCapability.reportSessionFrequency(0)
+        if (!keepGroup) com.andrerinas.openheadunit.utils.debug.DebugInfo.p2pGone()
         generation++
         credentialsEpoch++
         isGroupCreatingOrCreated = false

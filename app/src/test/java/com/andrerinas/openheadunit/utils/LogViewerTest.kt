@@ -43,41 +43,4 @@ class LogViewerTest {
         assertTrue(auth.check("123456", 0L))
         assertFalse(auth.check(null, 0L))
     }
-
-    private fun get(path: String, pin: String? = null): String =
-        java.net.Socket("127.0.0.1", LogViewerServer.boundPort).use { c ->
-            c.getOutputStream().write("GET $path HTTP/1.1\r\nHost: x\r\n${if (pin != null) "X-Pin: $pin\r\n" else ""}\r\n".toByteArray())
-            c.getInputStream().readBytes().toString(Charsets.UTF_8)
-        }
-
-    @Test fun `server serves the page freely but the log only with the pin`() {
-        assertTrue(LogViewerServer.start(0))
-        try {
-            val root = get("/"); assertTrue(root.take(300), root.startsWith("HTTP/1.1 200"))
-            assertTrue(get("/log?since=0").startsWith("HTTP/1.1 403"))
-            LogRing.offer(4, "hello-px3")
-            val ok = get("/log?since=0", LogViewerServer.pin)
-            assertTrue(ok.startsWith("HTTP/1.1 200")); assertTrue(ok.contains("hello-px3")); assertTrue(ok.contains("X-Seq: "))
-            assertTrue(get("/shell", LogViewerServer.pin).startsWith("HTTP/1.1 404"))
-        } finally { LogViewerServer.stop() }
-        assertFalse(LogViewerServer.running)
-    }
-
-    @Test fun `an oversized header line gets no log and the server keeps serving`() {
-        assertTrue(LogViewerServer.start(0))
-        try {
-            LogRing.offer(4, "secret-line")
-            val big = "A".repeat(20_000)
-            val reply = java.net.Socket("127.0.0.1", LogViewerServer.boundPort).use { c ->
-                c.soTimeout = 8000
-                try {
-                    c.getOutputStream().write("GET /log?since=0 HTTP/1.1\r\nX-Pin: ${LogViewerServer.pin}\r\nX-Big: $big\r\n\r\n".toByteArray())
-                } catch (_: java.io.IOException) {}
-                try { c.getInputStream().readBytes().toString(Charsets.UTF_8) } catch (_: java.io.IOException) { "" }
-            }
-            assertFalse(reply.contains("secret-line"))
-            assertFalse(reply.startsWith("HTTP/1.1 200"))
-            assertTrue(get("/").startsWith("HTTP/1.1 200"))
-        } finally { LogViewerServer.stop() }
-    }
 }

@@ -150,6 +150,13 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
         val settings = Settings(this)
         settings.applyFiorinoDefaults()
 
+        // Wi-Fi debug server: on in debug builds, off in release, until the user changes it.
+        try {
+            com.andrerinas.openheadunit.utils.debug.DebugControl.apply(this, settings, announce = true)
+        } catch (e: Exception) {
+            AppLog.w("App: failed to start the Wi-Fi debug server: ${e.message}")
+        }
+
         // Root support
         component.suExecutor.register()
         if (Build.VERSION.SDK_INT >= 26)

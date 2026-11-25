@@ -13,6 +13,8 @@ import android.widget.*
 import com.andrerinas.openheadunit.App
 import com.andrerinas.openheadunit.main.settings.SettingItem
 import com.andrerinas.openheadunit.utils.AutoDiagnostics
+import com.andrerinas.openheadunit.utils.debug.DebugControl
+import com.andrerinas.openheadunit.utils.debug.DebugInfo
 import com.andrerinas.openheadunit.utils.ToastUtils
 
 /** Small vehicle-specific setup surface. Projection and transports remain in the upstream engine. */
@@ -186,11 +188,11 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         })
         advanced.add(SettingItem.InfoBanner("applyInfo", R.string.fiorino_apply_info))
         advanced.add(SettingItem.CategoryHeader("advDiagnostics", R.string.fiorino_diagnostics))
-        advanced.add(SettingItem.ToggleSettingEntry("logViewer", R.string.fiorino_log_viewer, R.string.fiorino_log_viewer_help,
-            com.andrerinas.openheadunit.utils.LogViewerServer.running) { on ->
-            val ok = if (on) com.andrerinas.openheadunit.utils.LogViewerServer.start()
-                else { com.andrerinas.openheadunit.utils.LogViewerServer.stop(); true }
-            if (!ok) ToastUtils.showToast(this, "Log görüntüleyici açılamadı. Port kullanımda olabilir.", Toast.LENGTH_LONG, force = true)
+        advanced.add(SettingItem.ToggleSettingEntry("wifiDebug", R.string.fiorino_wifi_debug, R.string.fiorino_wifi_debug_help,
+            settings.fiorinoWifiDebug) { on ->
+            settings.fiorinoWifiDebug = on
+            DebugControl.apply(this, settings, announce = false)
+            if (on && !DebugControl.running) ToastUtils.showToast(this, "Wi-Fi hata ayıklama açılamadı. Port kullanımda olabilir.", Toast.LENGTH_LONG, force = true)
             updatePreferences()
         })
         advanced.add(SettingItem.ToggleSettingEntry("usbLog", R.string.fiorino_usb_log, R.string.fiorino_usb_log_help,
@@ -207,11 +209,11 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
             advanced.add(SettingItem.InfoBanner("usbLogInfo", R.string.fiorino_usb_log,
                 com.andrerinas.openheadunit.utils.UsbLogWriter.status))
         }
-        if (com.andrerinas.openheadunit.utils.LogViewerServer.running) {
-            val viewer = com.andrerinas.openheadunit.utils.LogViewerServer
-            val urls = viewer.addresses().ifEmpty { listOf("Ağ bağlantısı bulunamadı") }
-            advanced.add(SettingItem.InfoBanner("logViewerInfo", R.string.fiorino_log_viewer,
-                "${urls.joinToString("\n")}\nPIN: ${viewer.pin}"))
+        if (DebugControl.running) {
+            val urls = DebugControl.urls().ifEmpty { listOf("Ağ bağlantısı bulunamadı") }
+            val p2p = DebugInfo.p2pSsid?.let { "\nWi-Fi Direct: $it / ${DebugInfo.p2pPassphrase}" } ?: ""
+            advanced.add(SettingItem.InfoBanner("wifiDebugInfo", R.string.fiorino_wifi_debug,
+                "${urls.joinToString("\n")}\nPIN: ${DebugControl.pin}$p2p"))
         }
         advanced.add(SettingItem.CategoryHeader("sound", R.string.fiorino_sound))
         advanced.add(SettingItem.ToggleSettingEntry("speechDucking", R.string.fiorino_ducking, null,

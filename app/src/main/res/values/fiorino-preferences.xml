@@ -34,8 +34,8 @@
     <string name="fiorino_android_bt_banner">Kablosuz Android Auto, teybin Bluetooth servisini başlatamadı. Ayrıntılar için dokun.</string>
     <string name="fiorino_px3_bt_enable">Kablosuz Android Auto için teybin Android Bluetooth servisi denenecek. Fabrika CAR-KIT açık olsa da bu servis hazır olmayabilir. Deneme en fazla 8 saniye sürer.</string>
     <string name="fiorino_diagnostics">Teşhis</string>
-    <string name="fiorino_log_viewer">Log görüntüleyici (Wi-Fi)</string>
-    <string name="fiorino_log_viewer_help">Bilgisayar ve teyp aynı ağdayken tarayıcıdan açılır. Yalnızca log okur, 30 dakika sonra kendiliğinden kapanır.</string>
+    <string name="fiorino_wifi_debug">Wi-Fi hata ayıklama</string>
+    <string name="fiorino_wifi_debug_help">Bilgisayar ve teyp aynı ağdayken 8765 portunda, 4 haneli PIN ile log, durum ve işlem sayfası açar. Hata ayıklama sürümünde varsayılan açıktır.</string>
     <string name="fiorino_usb_log">Logu USB flash belleğe yaz</string>
     <string name="fiorino_usb_log_help">Flash bellek otomatik bulunur ve FiorinoLogs klasörüne yazılır. Çıkarmadan önce anahtarı kapat.</string>
     <string name="fiorino_bt_verdict_no_adapter">Bu teypte Android’in kullanabildiği bir Bluetooth yok. Fabrika CAR-KIT ayrı bir modülde çalışıyor olabilir; Android Auto ona doğrudan erişemez.</string>
