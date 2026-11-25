@@ -29,7 +29,7 @@ class UsbBridgeActivity : VehiclePreferencesActivity() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action == "$packageName.BRIDGE_USB_PERMISSION") {
                 if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) beginSaved()
-                else android.widget.Toast.makeText(c, "USB izni verilmedi", 1).show()
+                else com.andrerinas.openheadunit.utils.ToastUtils.safeShow(android.widget.Toast.makeText(c, "USB izni verilmedi", 1))
             }
         }
     }

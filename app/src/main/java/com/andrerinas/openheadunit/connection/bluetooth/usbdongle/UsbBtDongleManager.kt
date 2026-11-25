@@ -81,6 +81,15 @@ object UsbBtDongleManager {
     }
 
     /** Whether the handshake should run over the dongle: the setting is on and a dongle is plugged in. */
+    /** True once a dongle has ever been used on this unit: its own Bluetooth is then not worth trying. */
+    fun everSeen(context: Context): Boolean =
+        context.getSharedPreferences("usb_bt_dongle", Context.MODE_PRIVATE).getBoolean("ever_seen", false)
+
+    private fun markSeen(context: Context) {
+        val p = context.getSharedPreferences("usb_bt_dongle", Context.MODE_PRIVATE)
+        if (!p.getBoolean("ever_seen", false)) p.edit().putBoolean("ever_seen", true).apply()
+    }
+
     fun carries(context: Context): Boolean {
         val settings = Settings(context)
         if (!settings.usbBluetoothDongleEnabled) {
@@ -90,6 +99,7 @@ object UsbBtDongleManager {
         }
         val dongle = findDongle(context)
         if (dongle == null) { if (stack == null) setStatus(Status.ABSENT); return false }
+        markSeen(context)
         ensureStarted(context)
         return true
     }

@@ -974,6 +974,14 @@ class NativeAaHandshakeManager(
             startOverUsbDongle()
             return
         }
+        // This unit has used a USB dongle before: its own Bluetooth (e.g. the CAR-KIT module) cannot
+        // carry Android Auto, so do not fall back to it. Wait: plugging the dongle back in starts its
+        // stack, and the phone opening the AA channel re-arms this path through aaDemand.
+        if (settings.usbBluetoothDongleEnabled && UsbBtDongleManager.everSeen(context)) {
+            notStartedReason = "USB Bluetooth adaptörü takılı değil; teypin kendi Bluetooth'u denenmiyor"
+            AppLog.i("NativeAA: USB Bluetooth dongle used before but not plugged in now; not falling back to the unit's own Bluetooth.")
+            return
+        }
 
         // Ask the daemon before deciding, on the units where the answer can change the route.
         // Off the main thread when the selected cache has no answer, then resume the same arming.
