@@ -971,6 +971,7 @@ class NativeAaHandshakeManager(
         // Bluetooth is what is broken on the units this is for. Wired Android Auto never gets here.
         if (UsbBtDongleManager.carries(context)) {
             ConnectionIssues.clear(context, ConnectionIssue.BLUETOOTH_RADIO_UNAVAILABLE)
+            ConnectionIssues.clear(context, ConnectionIssue.BLUETOOTH_SENT_NO_DATA)
             startOverUsbDongle()
             return
         }
@@ -4107,7 +4108,7 @@ class NativeAaHandshakeManager(
                     // The backoff still counts it, because that is what bounds those attempts.
                     if (link.peerReportedPresent) {
                         AppLog.w("NativeAA: the phone connected over Bluetooth and answered nothing we sent. If this repeats, this unit's Bluetooth cannot carry Android Auto and USB or the Wireless Helper mode are the way round it.")
-                        ConnectionIssues.raise(context, ConnectionIssue.BLUETOOTH_SENT_NO_DATA)
+                        if (!UsbBtDongleManager.everSeen(context)) ConnectionIssues.raise(context, ConnectionIssue.BLUETOOTH_SENT_NO_DATA)
                     }
                 }
             }

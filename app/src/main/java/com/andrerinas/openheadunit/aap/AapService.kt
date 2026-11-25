@@ -1219,7 +1219,7 @@ class AapService : Service() {
         com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager.aaDemand = { why ->
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 AppLog.i("AapService: USB dongle demand ($why); bringing the wireless path up")
-                try { startWirelessForSettings() } catch (e: Exception) { AppLog.e("AapService: dongle demand failed: ${e.message}", e) }
+                try { startWirelessForDongleDemand() } catch (e: Exception) { AppLog.e("AapService: dongle demand failed: ${e.message}", e) }
             }
         }
         // A dark screen is not evidence that the car is on.
@@ -3670,6 +3670,27 @@ class AapService : Service() {
         wifiLauncherManager.stop(WifiLauncherStopSequence.LAST)
         wifiLauncherManager.setActiveFromSettings(force = true, userRequested = true)
         return "Wi-Fi Direct yeniden başlatıldı"
+    }
+
+    /**
+     * The phone has already opened the Android Auto channel on the USB dongle and is waiting for
+     * Wi-Fi credentials. Unlike a settings save, this must not wait for the settings screen to close
+     * (the user may be in Accessibility or Fiorino settings) and must not require the unit's own
+     * Bluetooth adapter: the dongle carries the handshake.
+     */
+    private fun startWirelessForDongleDemand() {
+        releaseParkedHct()
+        Settings.clearBootLoopState(this)
+        wifiLauncherManager.liftUserCancel("the phone opened the Android Auto channel on the USB dongle")
+        if (commManager.isBusy) { AppLog.i("AapService: dongle demand ignored, a session is already running"); return }
+        wirelessRearmPendingForSettings = false
+        if (wifiLauncherManager.active !is WifiLauncherNative) wifiLauncherManager.setActiveFromSettings()
+        val handshake = (wifiLauncherManager.active as? WifiLauncherNative)?.handshakeManager
+        when {
+            handshake == null -> AppLog.w("AapService: dongle demand but the active wireless mode (${wifiLauncherManager.active?.javaClass?.simpleName}) has no native handshake; set the wireless mode to native Android Auto")
+            !handshake.isStarted() -> { handshake.start(); AppLog.i("AapService: dongle demand started the native handshake (started=${handshake.isStarted()})") }
+            else -> AppLog.i("AapService: dongle demand: native handshake already running; it takes the parked channel")
+        }
     }
 
     private fun startWirelessForSettings() {
