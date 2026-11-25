@@ -1,30 +1,5 @@
 package com.andrerinas.openheadunit.btstack
 
-enum class BtDongleState { STARTING, READY, PAIRING, PHONE_CONNECTED, AA_CONNECTED, FAILED, STOPPED }
-
-class BtDongleConfig(
-    val localName: String = "Fiorino Auto",
-    /** Audio + rendering + telephony service classes, major Audio/Video, minor Car audio. */
-    val classOfDevice: Int = 0x640420,
-    val aaChannel: Int = 8,
-    val hfpChannel: Int = 7,
-    /** RFCOMM channel of the Serial Port debug console. */
-    val sppChannel: Int = 9,
-    /** 0x01 DisplayYesNo: pairs like a real car, the phone shows a 6 digit code which we confirm. */
-    val ioCapability: Int = 0x01,
-    val authRequirements: Int = 0x05,
-    /** Whether to open the hands-free link toward the phone (what makes Android Auto start). */
-    val connectHfp: Boolean = true,
-)
-
-interface BtDongleListener {
-    fun onState(state: BtDongleState, detail: String)
-    /** The phone opened the Android Auto RFCOMM channel. The listener owns its streams from here. */
-    fun onAaChannel(ch: RfcommChannel, peer: String)
-    /** A paired device (a Mac, say) opened the Serial Port debug channel. Pairing is the only access control. */
-    fun onSerialChannel(ch: RfcommChannel, peer: String) { ch.close() }
-}
-
 /**
  * The whole host stack for one USB Bluetooth controller. Everything runs on [exec]; public methods
  * hop onto it. Typical use: [start], then let the phone pair and connect, or call [wakePhone] to dial it.
@@ -36,7 +11,7 @@ class BtDongleStack(
     private val log: BtLog,
     private val listener: BtDongleListener,
     private val exec: ThreadStackExecutor = ThreadStackExecutor(),
-) {
+) : BtStack {
     private class Acl(val handle: Int, val addr: String, val incoming: Boolean) {
         lateinit var l2: L2capLink
         var mux: RfcommMux? = null
@@ -58,11 +33,11 @@ class BtDongleStack(
         SdpRecords.handsFree(0x00010002, config.hfpChannel),
         SdpRecords.serialPort(0x00010003, config.sppChannel),
     )
-    var localAddress: String = "?"
+    override var localAddress: String = "?"
         private set
-    @Volatile var state: BtDongleState = BtDongleState.STARTING
+    @Volatile override var state: BtDongleState = BtDongleState.STARTING
         private set
-    @Volatile var phoneAddress: String? = null
+    @Volatile override var phoneAddress: String? = null
         private set
     private var stopped = false
     private var wakeJob: Cancelable? = null
@@ -71,17 +46,17 @@ class BtDongleStack(
     var inquirySink: ((addr: String, cod: Int, name: String?) -> Unit)? = null
 
     /** The phone's Bluetooth name once the stack has asked for it. Safe from any thread. */
-    fun peerName(addr: String): String? = names[addr]
+    override fun peerName(addr: String): String? = names[addr]
 
     // ------------------------------------------------------------------ lifecycle
 
-    fun start() = exec.post {
+    override fun start() { exec.post {
         setState(BtDongleState.STARTING, "initialising controller")
         hci.start()
         initController()
-    }
+    } }
 
-    fun stop() {
+    override fun stop() {
         exec.post {
             stopped = true
             wakeJob?.cancel()
@@ -445,11 +420,13 @@ class BtDongleStack(
     }
 
     /** Dials the last bonded phone (or [addr]) and opens the hands-free link. Safe from any thread. */
-    fun wakePhone(addr: String? = null) = exec.post {
+    override fun wakePhone(addr: String?) { exec.post {
         if (addr != null) phoneAddress = addr
         wakeAttempt = 0
         wakeNow()
-    }
+    } }
+
+    fun wakePhone() = wakePhone(null)
 
     private fun wakeNow() {
         val addr = phoneAddress ?: return

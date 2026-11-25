@@ -108,11 +108,11 @@ fun main(args: Array<String>) {
                 if (state == BtDongleState.READY) ready.countDown()
                 if (state == BtDongleState.FAILED) { log.log("HARNESS: FAILED, exiting"); Runtime.getRuntime().halt(2) }
             }
-            override fun onSerialChannel(ch: RfcommChannel, peer: String) {
+            override fun onSerialChannel(ch: BtChannel, peer: String) {
                 log.log("HARNESS: $peer opened the serial debug console")
                 DebugConsole.attach(ch, backend)
             }
-            override fun onAaChannel(ch: RfcommChannel, peer: String) {
+            override fun onAaChannel(ch: BtChannel, peer: String) {
                 log.log("HARNESS: AA channel from $peer, answering with the dummy Wi-Fi details")
                 AaHandshakeServer(ch, wifi, log).start()
             }

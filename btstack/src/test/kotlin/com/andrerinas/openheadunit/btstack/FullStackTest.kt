@@ -65,15 +65,15 @@ class FullStackTest {
     private val ctl = FakeController()
     private val logs = CopyOnWriteArrayList<String>()
     private val store = MemoryLinkKeyStore()
-    private val aaStreams = LinkedBlockingQueue<RfcommChannel>()
+    private val aaStreams = LinkedBlockingQueue<BtChannel>()
     private var lastState = BtDongleState.STARTING
     private val serialChannels = LinkedBlockingQueue<String>()
 
     private fun stack() = BtDongleStack(ctl, store, BtDongleConfig(), object : BtLog { override fun log(message: String) { logs.add(message) } },
         object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) { lastState = state }
-            override fun onAaChannel(ch: RfcommChannel, peer: String) { aaStreams.add(ch) }
-            override fun onSerialChannel(ch: RfcommChannel, peer: String) { serialChannels.add(peer) }
+            override fun onAaChannel(ch: BtChannel, peer: String) { aaStreams.add(ch) }
+            override fun onSerialChannel(ch: BtChannel, peer: String) { serialChannels.add(peer) }
         })
 
     private fun waitFor(what: String, cond: () -> Boolean) {

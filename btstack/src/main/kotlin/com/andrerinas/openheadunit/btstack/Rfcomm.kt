@@ -89,9 +89,9 @@ object RfcommFrames {
 class RfcommChannel(
     val mux: RfcommMux,
     val dlci: Int,
-) {
-    val serverChannel: Int get() = dlci shr 1
-    val peer: String get() = mux.peer
+) : BtChannel {
+    override val serverChannel: Int get() = dlci shr 1
+    override val peer: String get() = mux.peer
 
     internal var opened = false
     internal var creditBased = false
@@ -105,12 +105,12 @@ class RfcommChannel(
     private val rx = LinkedBlockingQueue<ByteArray>()
     private val EOF = ByteArray(0)
 
-    @Volatile var closed = false
+    @Volatile override var closed = false
         private set
 
     /** Called on the stack thread when bytes arrive; also feeds the blocking [input]. */
-    var onData: ((ByteArray) -> Unit)? = null
-    var onClose: (() -> Unit)? = null
+    override var onData: ((ByteArray) -> Unit)? = null
+    override var onClose: (() -> Unit)? = null
 
     internal fun deliver(data: ByteArray) {
         rx.add(data)
@@ -125,11 +125,11 @@ class RfcommChannel(
     }
 
     /** Queues [data] for sending (thread safe). */
-    fun write(data: ByteArray) = mux.post { mux.enqueue(this, data) }
+    override fun write(data: ByteArray) { mux.post { mux.enqueue(this, data) } }
 
-    fun close() = mux.post { mux.closeDlc(this) }
+    override fun close() { mux.post { mux.closeDlc(this) } }
 
-    val input: InputStream = object : InputStream() {
+    override val input: InputStream = object : InputStream() {
         private var cur: ByteArray? = null
         private var pos = 0
         private var eof = false
@@ -156,9 +156,9 @@ class RfcommChannel(
         override fun available(): Int = (cur?.let { it.size - pos } ?: 0)
     }
 
-    @Volatile var timeoutMs: Long = 60_000
+    @Volatile override var timeoutMs: Long = 60_000
 
-    val output: OutputStream = object : OutputStream() {
+    override val output: OutputStream = object : OutputStream() {
         override fun write(b: Int) = this@RfcommChannel.write(byteArrayOf(b.toByte()))
         override fun write(b: ByteArray, off: Int, len: Int) = this@RfcommChannel.write(b.copyOfRange(off, off + len))
     }

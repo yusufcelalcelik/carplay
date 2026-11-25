@@ -20,7 +20,7 @@ object DebugControl {
         if (!settings.fiorinoWifiDebug) { stop(); return }
         if (running) return
         val code = settings.fiorinoWifiDebugPin
-        val s = DebugServer(AndroidDebugBackend(context), code, com.andrerinas.openheadunit.utils.ota.OtaDebugExtension(context))
+        val s = DebugServer(AndroidDebugBackend(context), code, CompositeDebugExtension(listOf(com.andrerinas.openheadunit.utils.ota.OtaDebugExtension(context), HotBtstackExtension(context))))
         if (!s.start()) {
             if (announce) ToastUtils.showToast(context, "Wi-Fi hata ayıklama açılamadı: ${DebugServer.PORT} portu kullanımda", Toast.LENGTH_LONG, force = true)
             return

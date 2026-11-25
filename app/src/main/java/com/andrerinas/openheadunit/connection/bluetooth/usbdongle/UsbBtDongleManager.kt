@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.content.IntentCompat
 import com.andrerinas.openheadunit.R
 import com.andrerinas.openheadunit.btstack.*
+import com.andrerinas.openheadunit.connection.bluetooth.usbdongle.hot.BtStackLoader
 import com.andrerinas.openheadunit.utils.AppLog
 import com.andrerinas.openheadunit.utils.Settings
 import java.util.concurrent.CopyOnWriteArrayList
@@ -30,7 +31,7 @@ object UsbBtDongleManager {
 
     private val lock = Any()
     private var app: Context? = null
-    private var stack: BtDongleStack? = null
+    private var stack: BtStack? = null
     private var activeDevice: UsbDevice? = null
     private var receiverRegistered = false
     @Volatile var status: Status = Status.ABSENT
@@ -38,7 +39,7 @@ object UsbBtDongleManager {
     @Volatile private var detail: String = ""
     private var phoneName: String? = null
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
-    @Volatile private var aaSink: ((RfcommChannel, String, String?) -> Unit)? = null
+    @Volatile private var aaSink: ((BtChannel, String, String?) -> Unit)? = null
     @Volatile private var stackStartedAt = 0L
 
     private val log = object : BtLog {
@@ -107,7 +108,7 @@ object UsbBtDongleManager {
     fun present(context: Context): Boolean = findDongle(context) != null
 
     /** Register where AA channels go. Passing null unregisters. */
-    fun setAaSink(sink: ((RfcommChannel, String, String?) -> Unit)?) {
+    fun setAaSink(sink: ((BtChannel, String, String?) -> Unit)?) {
         aaSink = sink
         if (sink != null) {
             val p = synchronized(parkLock) { parked.also { parked = null } }
@@ -118,7 +119,7 @@ object UsbBtDongleManager {
         }
     }
 
-    private class Parked(val channel: RfcommChannel, val peer: String, val name: String?, val at: Long)
+    private class Parked(val channel: BtChannel, val peer: String, val name: String?, val at: Long)
     private val parkLock = Any()
     private var parked: Parked? = null
     private const val PARK_MS = 30_000L
@@ -134,7 +135,7 @@ object UsbBtDongleManager {
             AppLog.i("UsbBT: wake deferred, the dongle stack is not running yet (status $status)")
             return
         }
-        s.wakePhone()
+        s.wakePhone(null)
     }
 
     /** Called when the UI resumes or the dongle is re-attached: re-asks for USB permission, rate-limited. */
@@ -212,8 +213,8 @@ object UsbBtDongleManager {
         }
         activeDevice = device
         val store = PrefsLinkKeyStore(a)
-        lateinit var s: BtDongleStack
-        s = BtDongleStack(transport, store, BtDongleConfig(localName = bluetoothName(a)), log, object : BtDongleListener {
+        lateinit var s: BtStack
+        s = BtStackLoader.create(a, transport, store, BtDongleConfig(localName = bluetoothName(a)), log, object : BtDongleListener {
             override fun onState(state: BtDongleState, detail: String) {
                 phoneName = store.lastPeer()?.let { s.peerName(it) }
                 when (state) {
@@ -232,7 +233,7 @@ object UsbBtDongleManager {
                     BtDongleState.STOPPED -> {}
                 }
             }
-            override fun onSerialChannel(ch: RfcommChannel, peer: String) {
+            override fun onSerialChannel(ch: BtChannel, peer: String) {
                 // Only a paired device can open this channel; Bluetooth pairing is the access control.
                 AppLog.i("UsbBT: $peer (${s.peerName(peer) ?: "unnamed"}) opened the serial debug console")
                 val backend = AppDebugConsoleBackend(a)
@@ -240,7 +241,7 @@ object UsbBtDongleManager {
                 val prev = ch.onClose
                 ch.onClose = { prev?.invoke(); session.close(); backend.release(); AppLog.i("UsbBT: serial debug console closed") }
             }
-            override fun onAaChannel(ch: RfcommChannel, peer: String) {
+            override fun onAaChannel(ch: BtChannel, peer: String) {
                 val sink = aaSink
                 if (sink == null) {
                     // Nothing armed (Cancel pressed, mode stopped, restart): keep the channel and bring the path up.
@@ -258,6 +259,24 @@ object UsbBtDongleManager {
         stack = s
         stackStartedAt = System.currentTimeMillis()
         s.start()
+    }
+
+    /**
+     * Stops the running stack and starts it again (new code from [BtStackLoader] is picked up on the way).
+     * The pause lets the old stack close its USB handle before the new one opens the dongle.
+     * @return whether a stack was running.
+     */
+    fun restartAsync(context: Context, reason: String): Boolean {
+        val a = context.applicationContext
+        val running = synchronized(lock) { stack != null }
+        if (running) stop(reason)
+        Thread({
+            try {
+                Thread.sleep(900)
+                if (Settings(a).usbBluetoothDongleEnabled) ensureStarted(a)
+            } catch (e: Exception) { AppLog.w("UsbBT: restart after $reason failed: ${e.message}") }
+        }, "UsbBT-restart").apply { isDaemon = true }.start()
+        return running
     }
 
     private fun bluetoothName(a: Context): String = "Fiorino Auto"

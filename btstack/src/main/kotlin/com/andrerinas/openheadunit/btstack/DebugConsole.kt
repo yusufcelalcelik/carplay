@@ -110,7 +110,7 @@ class DebugConsoleSession(private val backend: DebugConsoleBackend, private val 
 
 object DebugConsole {
     /** Connects a session to an RFCOMM channel. */
-    fun attach(ch: RfcommChannel, backend: DebugConsoleBackend): DebugConsoleSession {
+    fun attach(ch: BtChannel, backend: DebugConsoleBackend): DebugConsoleSession {
         val s = DebugConsoleSession(backend) { ch.write(it.toByteArray(Charsets.UTF_8)) }
         ch.onData = { s.onBytes(it) }
         ch.onClose = { s.close() }

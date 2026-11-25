@@ -1,6 +1,6 @@
 package com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.usbdongle
 
-import com.andrerinas.openheadunit.btstack.RfcommChannel
+import com.andrerinas.openheadunit.btstack.BtChannel
 import com.andrerinas.openheadunit.connection.bluetooth.usbdongle.UsbBtDongleManager
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.ExternalModuleCarrier
 import com.andrerinas.openheadunit.connection.wifi.modes.nativeaa.HandshakeLink
@@ -15,7 +15,7 @@ import java.io.OutputStream
 
 /** The phone's Android Auto RFCOMM channel on our USB dongle, as the handshake's byte streams. */
 class UsbDongleHandshakeLink(
-    private val channel: RfcommChannel,
+    private val channel: BtChannel,
     override val peerAddress: String?,
     override val peerName: String?,
 ) : HandshakeLink {
@@ -45,7 +45,7 @@ class UsbDongleCarrier(
     private val onPhoneEvidence: () -> Unit,
 ) : ExternalModuleCarrier {
 
-    private class Arrival(val channel: RfcommChannel, val peer: String, val name: String?)
+    private class Arrival(val channel: BtChannel, val peer: String, val name: String?)
 
     private val arrivals = Channel<Arrival>(Channel.UNLIMITED)
     @Volatile private var stopped = false

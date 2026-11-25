@@ -119,7 +119,7 @@ class AaWifiInfo(val ip: String, val port: Int, val ssid: String, val key: Strin
  * credentials, then logging whatever the phone reports. The app does not use this; it hands the
  * RFCOMM streams to its own handshake manager, which owns the real credentials.
  */
-class AaHandshakeServer(private val ch: RfcommChannel, private val wifi: AaWifiInfo, private val log: BtLog) {
+class AaHandshakeServer(private val ch: BtChannel, private val wifi: AaWifiInfo, private val log: BtLog) {
     private val buf = ByteArrayOutputStream()
     @Volatile var phoneAskedForInfo = false
     @Volatile var reachedStatus: Int? = null

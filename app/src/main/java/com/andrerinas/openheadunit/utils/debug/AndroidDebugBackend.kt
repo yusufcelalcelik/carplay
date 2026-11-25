@@ -50,6 +50,7 @@ internal class AndroidDebugBackend(context: Context) : DebugBackend {
         s["screenLog"] = mapOf("enabled" to com.andrerinas.openheadunit.App.provide(app).settings.fiorinoScreenLog,
             "overlayAllowed" to ScreenLogControl.canDrawOverlays(app))
         s["usb"] = usb()
+        s["hotBtstack"] = com.andrerinas.openheadunit.connection.bluetooth.usbdongle.hot.BtStackLoader.status(app)
         s["adb"] = AdbProbe.last?.toMap() ?: "henüz denenmedi"
         s["log"] = mapOf("ringLines" to LogRing.since(0).second.size, "dirs" to logDirs().map { it.path },
             "files" to logFiles().take(10).map { "${it.name} ${it.length() / 1024} KB" })

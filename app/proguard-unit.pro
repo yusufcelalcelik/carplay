@@ -35,3 +35,6 @@
 # Pure-JVM Bluetooth stack and shared contract.
 -keep class com.andrerinas.openheadunit.btstack.** { *; }
 -dontwarn **
+
+# Hot-loaded btstack dex (see BtStackLoader): it contains no Kotlin stdlib, so R8 must not strip any of it from the app.
+-keep class kotlin.** { *; }
