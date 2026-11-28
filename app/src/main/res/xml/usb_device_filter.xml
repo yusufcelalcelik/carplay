@@ -32,6 +32,13 @@
     -->
     <usb-device class="255" subclass="255" protocol="0" />
 
+    <!--
+        Apple (0x05AC), for wired CarPlay. An iPhone already matches the PTP entry below, but PTP is the
+        only way it reaches us by interface, so the vendor is named outright. UsbAttachedActivity hands an
+        Apple device to the CarPlay launcher and never to the Android Auto switch.
+    -->
+    <usb-device vendor-id="1452" />
+
     <usb-device class="255" subclass="66" protocol="1" />   <!-- ADB -->
     <usb-device class="6" subclass="1" protocol="1" />      <!-- PTP -->
     <usb-device class="224" subclass="1" protocol="3" />    <!-- RNDIS tethering -->

@@ -26,6 +26,8 @@ class CarPlaySessionService : Service() {
     private var active = false
     private var connecting = false
     private var stopped = false
+    /** True for a session started by an iPhone on USB; the engine runs WIRED and there is no Bluetooth peer. */
+    private var wired = false
     private var retries = 0
     private var attemptStartedMs = 0L
     private var message = "CarPlay hazırlanıyor…"
@@ -36,7 +38,7 @@ class CarPlaySessionService : Service() {
             if (canRetry()) { handler.removeCallbacks(retry); beginAttempt() }
         }
     }
-    private fun canRetry() = !stopped && CarPlayReconnectPolicy.shouldRetry(
+    private fun canRetry() = !stopped && !wired && CarPlayReconnectPolicy.shouldRetry(
         preferences.getBoolean("auto-connect", true), selected(this), preferences.getBoolean("paused", false), active, connecting)
     override fun onCreate() {
         super.onCreate(); instance = this
@@ -53,6 +55,15 @@ class CarPlaySessionService : Service() {
         if (!selected(this)) { stopSelf(); return START_NOT_STICKY }
         try { promote(intent?.getBooleanExtra("user-visible", false) == true) }
         catch (_: Exception) { publish("Arka plan bağlantısı izni alınamadı. CarPlay ekranını aç."); stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == CONNECT_WIRED) {
+            if (controller != null && !wired) {
+                CarPlayLog.w("wired: kablosuz oturum açık; kablolu başlatma reddedildi")
+                return START_STICKY
+            }
+            wired = true
+            if (!active && !connecting) beginAttempt()
+            return START_NOT_STICKY
+        }
         if (intent?.action == CONNECT) preferences.edit().putBoolean("paused", false).apply()
         if (intent?.action == CONNECT || canRetry()) {
             if (!active && !connecting) beginAttempt()
@@ -90,9 +101,11 @@ class CarPlaySessionService : Service() {
         attemptStartedMs = SystemClock.elapsedRealtime()
         try {
             if (controller != null) { controller!!.reconnectIphone(); return }
-            val peer = preferences.getString("iphone", null) ?: error("No selected iPhone")
-            val mac = preferences.getString("host-bt-mac", null) ?: error("No receiver address")
+            val peer = if (wired) null else preferences.getString("iphone", null) ?: error("No selected iPhone")
+            val mac = preferences.getString("host-bt-mac", null) ?: if (wired) WIRED_PLACEHOLDER_BT_MAC else error("No receiver address")
+            if (wired) { CarPlayLog.i("wired: MFi yerel kimlik hazırlanıyor"); installLocalIdentity() }
             LocalMfiAuthenticationClient.load(File(noBackupFilesDir, LocalMfiAuthenticationClient.DIRECTORY))
+            if (wired) CarPlayLog.i("wired: MFi yerel kimlik yüklendi")
             val identity = loadIdentity()
             val size = currentDisplayProfile()
             val media = AndroidMediaSink(surface = null, videoWidth = size.width, videoHeight = size.height,
@@ -105,7 +118,8 @@ class CarPlaySessionService : Service() {
             val id = identity.publicKey.take(6).joinToString(":") { "%02X".format(it.toInt() and 255) }
             val config = CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
                 identification = Iap2IdentificationConfig("Fiorino Auto", "Fiorino", "Fiorino", identity.pairingId, "1.4.1", "1", 0, language = "tr"),
-                label = "Fiorino Auto", hostName = "fiorino-carplay", transport = CarPlayTransport.WIRELESS,
+                label = "Fiorino Auto", hostName = "fiorino-carplay",
+                transport = if (wired) CarPlayTransport.WIRED else CarPlayTransport.WIRELESS,
                 wirelessBluetoothDeviceAddress = peer, wifiP2pPreferredChannel = 6)
             controller = CarPlayController(applicationContext, config,
                 AirPlayConfig("Fiorino Auto", id, mac, "220.68",
@@ -113,17 +127,22 @@ class CarPlaySessionService : Service() {
                     manufacturer = "Fiorino", model = "Fiorino", oemLabel = "Fiorino Auto", microphone = true),
                 identity, pairings, object : AirPlaySessionListener {
                     override val wantsTrace = false
+                    override fun onDebugLog(message: String) { if (wired) CarPlayLog.i("wired engine: $message") }
                     override fun onSessionActive(session: AirPlaySession) { post { active = true; connecting = false; retries = 0; publish("CarPlay kontrol oturumu kuruldu.")
                         Log.i("FiorinoCarPlay", "controlReadyMs=${SystemClock.elapsedRealtime() - attemptStartedMs}")
                         if (observers.isEmpty() && Build.VERSION.SDK_INT < 29) runCatching {
                             startActivity(Intent(this@CarPlaySessionService, CarPlayReceiverActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         } } }
-                    override fun onVideoFrameRendered(session: AirPlaySession) { post { videoActive = true; active = true; connecting = false; retries = 0; publish("CarPlay görüntü akışı başladı."); Log.i("FiorinoCarPlay", "firstFrameMs=${SystemClock.elapsedRealtime() - attemptStartedMs}") } }
-                    override fun onSessionEnded(session: AirPlaySession) { post { if (connecting) return@post; active = false; videoActive = false; connecting = false; scheduleRetry("iPhone bağlantısı kesildi.") } }
-                    override fun onTransportError(message: String) { post { active = false; connecting = false; scheduleRetry("CarPlay bağlantısı kesildi.") } }
+                    override fun onVideoFrameRendered(session: AirPlaySession) { post { videoActive = true; active = true; connecting = false; retries = 0; publish("CarPlay görüntü akışı başladı."); if (wired) CarPlayLog.i("wired: ilk video karesi çizildi"); Log.i("FiorinoCarPlay", "firstFrameMs=${SystemClock.elapsedRealtime() - attemptStartedMs}") } }
+                    override fun onSessionEnded(session: AirPlaySession) { post { if (connecting) return@post; active = false; videoActive = false; connecting = false; if (wired) endWired("iPhone bağlantısı kesildi.") else scheduleRetry("iPhone bağlantısı kesildi.") } }
+                    override fun onTransportError(message: String) { post { active = false; connecting = false; if (wired) endWired("CarPlay USB hatası: $message") else scheduleRetry("CarPlay bağlantısı kesildi.") } }
                 }, CarPlayMediaEngine(media, microphoneEnabled = true), reportStatus = { status -> post {
+                    if (wired) CarPlayWiredPolicy.describe(status)?.let {
+                        if (status is CarPlayStatus.Failed) CarPlayLog.e(it) else CarPlayLog.i(it)
+                    }
                     when (status) {
-                        is CarPlayStatus.Failed -> { active = false; videoActive = false; connecting = false; scheduleRetry("CarPlay bağlantısı kurulamadı.") }
+                        is CarPlayStatus.Failed -> { active = false; videoActive = false; connecting = false
+                            if (wired) endWired("CarPlay bağlantısı kurulamadı: ${status.message}") else scheduleRetry("CarPlay bağlantısı kurulamadı.") }
                         CarPlayStatus.MfiReady -> publish("Yerel imzalama hazır; iPhone yanıtı bekleniyor.")
                         CarPlayStatus.StartingHotspot -> publish("CarPlay Wi-Fi ağı hazırlanıyor…")
                         is CarPlayStatus.HotspotReady -> publish("Wi-Fi hazır: ${status.band}, kanal ${status.channel}")
@@ -132,12 +151,29 @@ class CarPlaySessionService : Service() {
                     }
                 } })
             controller!!.start()
-            publish("Kayıtlı iPhone’a otomatik bağlanılıyor…")
-        } catch (_: Exception) {
+            publish(if (wired) "USB’deki iPhone aranıyor…" else "Kayıtlı iPhone’a otomatik bağlanılıyor…")
+        } catch (e: Exception) {
             connecting = false
+            if (wired) CarPlayLog.e("wired: kurulum başarısız (${e.javaClass.simpleName}: ${e.message}); yerel kimlik veya izinleri kontrol et")
             publish("CarPlay kurulumu eksik. Alıcı adresini, izinleri ve yerel kimliği kontrol et.")
             // Provisioning errors need setup, not a permanent polling loop.
             stopSelf()
+        }
+    }
+    /** A wired session lives as long as the cable: when it ends the service goes, and the next attach starts a new one. */
+    private fun endWired(reason: String) {
+        CarPlayLog.w("wired: oturum bitti ($reason)")
+        publish(reason)
+        handler.postDelayed({ if (!stopped) stopSelf() }, 1500)
+    }
+    private fun installLocalIdentity() {
+        val directory = File(noBackupFilesDir, LocalMfiAuthenticationClient.DIRECTORY)
+        directory.mkdirs()
+        for (name in listOf("identity.pk8", "certificate.p7b")) {
+            val target = File(directory, name)
+            if (target.exists()) continue
+            // A local build input only; absent in builds without FIORINO_CARPLAY_AUTH_ASSETS.
+            assets.open("offline-mfi/$name").use { input -> target.writeBytes(input.readBytes().also { require(it.size in 1..16384) }) }
         }
     }
     private fun scheduleRetry(reason: String) {
@@ -148,7 +184,7 @@ class CarPlaySessionService : Service() {
         handler.postDelayed(retry, wait)
     }
     private fun post(block: () -> Unit) { handler.post { if (!stopped) block() } }
-    private fun publish(text: String) { message = text; Log.i("FiorinoCarPlay", text); observers.toList().forEach { it.update(message, controller, sink, videoActive) } }
+    private fun publish(text: String) { message = text; if (wired) CarPlayLog.i("wired: $text") else Log.i("FiorinoCarPlay", text); observers.toList().forEach { it.update(message, controller, sink, videoActive) } }
     private var videoActive = false
     private var displayProfile: CarPlayDisplayProfile? = null
     private fun currentDisplayProfile(): CarPlayDisplayProfile {
@@ -179,6 +215,7 @@ class CarPlaySessionService : Service() {
         stopped = true; handler.removeCallbacksAndMessages(null); unregisterReceiver(wakeReceiver)
         val old = controller; val oldSink = sink; controller = null; sink = null; active = false; videoActive = false
         publish("CarPlay alıcısı durduruldu."); if (instance === this) instance = null
+        if (wired) { restoreProtocol(this); wiredListener?.invoke(false) }
         val previousRetirement = retiring
         if (old != null || oldSink != null || previousRetirement?.isAlive == true) {
             retiring = Thread {
@@ -191,6 +228,39 @@ class CarPlaySessionService : Service() {
     companion object {
         const val CONNECT = "com.yusufcelik.carplay.CONNECT"
         const val STOP = "com.yusufcelik.carplay.STOP"
+        const val CONNECT_WIRED = "com.yusufcelik.carplay.CONNECT_WIRED"
+        /** The head unit's own Bluetooth address is irrelevant over USB, but the AirPlay info plist still carries one. */
+        private const val WIRED_PLACEHOLDER_BT_MAC = "02:00:00:00:00:01"
+        /** Told true when a wired session is requested and false when its service is gone. Set by the host app. */
+        @Volatile var wiredListener: ((Boolean) -> Unit)? = null
+        fun isWiredRunning() = instance?.wired == true
+        /**
+         * Starts the engine's WIRED path for the iPhone on USB. CarPlay takes ownership of the receiver for the
+         * length of the session (so Android Auto does not reclaim it); the earlier choice is put back afterwards.
+         */
+        fun startWired(context: Context): Boolean {
+            val projection = context.getSharedPreferences("projection-phones", MODE_PRIVATE)
+            val lab = context.getSharedPreferences(CarPlayWiredPolicy.PREFS, MODE_PRIVATE)
+            if (!lab.contains(CarPlayWiredPolicy.KEY_PREVIOUS_PROTOCOL))
+                lab.edit().putString(CarPlayWiredPolicy.KEY_PREVIOUS_PROTOCOL, projection.getString("selected-protocol", "")).apply()
+            projection.edit().putString("selected-protocol", "CARPLAY").apply()
+            wiredListener?.invoke(true)
+            val intent = Intent(context, CarPlaySessionService::class.java).setAction(CONNECT_WIRED).putExtra("user-visible", true)
+            return try {
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+                true
+            } catch (e: Exception) { CarPlayLog.e("wired: hizmet başlatılamadı (${e.message})"); restoreProtocol(context); wiredListener?.invoke(false); false }
+        }
+        /** Puts back the projection choice a wired session replaced. Safe to call at any time. */
+        fun restoreProtocol(context: Context) {
+            if (isWiredRunning()) return
+            val lab = context.getSharedPreferences(CarPlayWiredPolicy.PREFS, MODE_PRIVATE)
+            val previous = lab.getString(CarPlayWiredPolicy.KEY_PREVIOUS_PROTOCOL, null) ?: return
+            val projection = context.getSharedPreferences("projection-phones", MODE_PRIVATE)
+            if (previous.isEmpty()) projection.edit().remove("selected-protocol").apply()
+            else projection.edit().putString("selected-protocol", previous).apply()
+            lab.edit().remove(CarPlayWiredPolicy.KEY_PREVIOUS_PROTOCOL).apply()
+        }
         private var instance: CarPlaySessionService? = null
         @Volatile private var retiring: Thread? = null
         fun isReleased() = instance == null && retiring?.isAlive != true

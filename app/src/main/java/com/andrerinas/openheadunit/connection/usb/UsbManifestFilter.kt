@@ -21,6 +21,7 @@ object UsbManifestFilter {
         Entry(vendorId = 6353, productId = 11520),
         Entry(vendorId = 6353, productId = 11521),
         Entry(deviceClass = 255, subclass = 255, protocol = 0),
+        Entry(vendorId = 1452),
         Entry(deviceClass = 255, subclass = 66, protocol = 1),
         Entry(deviceClass = 6, subclass = 1, protocol = 1),
         Entry(deviceClass = 224, subclass = 1, protocol = 3),

@@ -27,6 +27,7 @@ import com.andrerinas.openheadunit.connection.usb.UsbDeviceDiagnostics
 import com.andrerinas.openheadunit.connection.usb.UsbPermissionAsks
 import com.andrerinas.openheadunit.connection.usb.UsbPlugInPolicy
 import com.andrerinas.openheadunit.connection.usb.UsbSwitchClaim
+import com.andrerinas.openheadunit.fiorino.WiredCarPlayLauncher
 import com.andrerinas.openheadunit.utils.AppLog
 import com.andrerinas.openheadunit.utils.DeviceIntent
 import com.andrerinas.openheadunit.utils.LocaleHelper
@@ -85,6 +86,9 @@ class UsbAttachedActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         AppLog.i("USB Intent: $intent")
+
+        // An iPhone is wired CarPlay, not Android Auto: hand it over before the Android-only checks below drop it.
+        DeviceIntent(intent).device?.let { if (WiredCarPlayLauncher.onAttach(this, it)) { finish(); return } }
 
         val device = resolveUsbDevice(intent)
         if (device == null || !UsbDeviceCompat.isAndroidDevice(device)) {
@@ -292,6 +296,8 @@ class UsbAttachedActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+
+        DeviceIntent(intent).device?.let { if (WiredCarPlayLauncher.onAttach(this, it)) { finish(); return } }
 
         val device = resolveUsbDevice(intent)
         if (device == null || !UsbDeviceCompat.isAndroidDevice(device)) {

@@ -108,14 +108,15 @@ object ProjectionPhonePicker {
         }
         shownExplicit = explicit
         val builder = MaterialAlertDialogBuilder(activity).setTitle("Hangi telefona bağlanmak istiyorsun?")
-        if (peers.isEmpty()) builder.setMessage("Kayıtlı telefon yok. İlk eşleştirme için telefon türünü seç.")
-        else builder.setItems(peers.map { peer ->
+        val wiredRow = "Kablolu CarPlay (USB) • iPhone'u kabloyla tak"
+        builder.setItems((peers.map { peer ->
             val ios = DriverCandidatePolicy.isCarPlayPhone(devices[peer.address]?.uuids?.map { it.uuid.toString() })
             val protocol = if (ios) "CarPlay" else when (prefs(activity).getString("protocol.${peer.address}", null)) {
                 "ANDROID_AUTO" -> "Android Auto"; "CARPLAY" -> "CarPlay"; else -> "Telefon türünü seç"
             }
             "${peer.name ?: "Telefon"} • $protocol"
-        }.toTypedArray()) { _, index ->
+        } + wiredRow).toTypedArray()) { _, index ->
+            if (index == peers.size) { com.yusufcelik.carplaylab.CarPlayWiredSettingsDialog.show(activity); return@setItems }
             val peer = peers[index]
             val ios = DriverCandidatePolicy.isCarPlayPhone(devices[peer.address]?.uuids?.map { it.uuid.toString() })
             val stored = prefs(activity).getString("protocol.${peer.address}", null)
