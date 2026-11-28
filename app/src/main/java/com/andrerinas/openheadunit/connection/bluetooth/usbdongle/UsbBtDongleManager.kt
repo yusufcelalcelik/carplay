@@ -196,6 +196,7 @@ object UsbBtDongleManager {
             app = a
             registerReceiver(a)
             startWatchdog(a)
+            if (yielded) { AppLog.i("UsbBT: not starting, yielded to ${yieldReason}"); return }
             if (stack != null) return
             val device = findDongle(a) ?: run { setStatus(Status.ABSENT); return }
             val m = usb(a) ?: return
@@ -300,6 +301,24 @@ object UsbBtDongleManager {
     }
 
     private fun bluetoothName(a: Context): String = "Fiorino Auto"
+
+    @Volatile private var yielded = false
+    @Volatile private var yieldReason = ""
+
+    /** Stops the dongle stack and keeps the watchdog from reopening it until [resumeAfterYield] (wired CarPlay owns the receiver). */
+    fun yieldTo(reason: String) {
+        yielded = true
+        yieldReason = reason
+        AppLog.i("UsbBT: yielding to $reason")
+        stop("yield to $reason")
+    }
+
+    fun resumeAfterYield(context: Context) {
+        if (!yielded) return
+        yielded = false
+        AppLog.i("UsbBT: yield to $yieldReason ended")
+        if (Settings(context).usbBluetoothDongleEnabled) ensureStarted(context)
+    }
 
     fun stop(reason: String) {
         synchronized(lock) {

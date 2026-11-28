@@ -73,6 +73,15 @@ class App : Application(), Application.ActivityLifecycleCallbacks {
             AppLog.w("App", "Failed to register the USB detach observer", e)
         }
 
+        com.yusufcelik.carplaylab.CarPlayLog.sink = { priority, message ->
+            if (priority >= android.util.Log.ERROR) AppLog.e("CarPlay: $message") else AppLog.i("CarPlay: $message")
+        }
+        try {
+            com.andrerinas.openheadunit.fiorino.WiredCarPlayLauncher.install(this)
+        } catch (e: Exception) {
+            AppLog.w("App", "Failed to install the wired CarPlay hooks", e)
+        }
+
         // Enable vector drawable support on older Android versions
         AppCompatDelegate.setCompatVectorFromResourcesEnabled(true)
 

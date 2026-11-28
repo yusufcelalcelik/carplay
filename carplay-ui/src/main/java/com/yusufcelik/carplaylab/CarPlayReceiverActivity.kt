@@ -74,7 +74,7 @@ open class CarPlayReceiverActivity : Activity(), SurfaceHolder.Callback, CarPlay
         }
         rootLayout = root
         root.addView(TextView(this).apply {
-            text = "Fiorino • Kablosuz CarPlay"
+            text = if (intent.getBooleanExtra("wiredUsb", false)) "Fiorino • Kablolu CarPlay (USB)" else "Fiorino • Kablosuz CarPlay"
             textSize = 22f; setTextColor(Color.WHITE)
         })
         chrome += root.getChildAt(0)
@@ -97,8 +97,10 @@ open class CarPlayReceiverActivity : Activity(), SurfaceHolder.Callback, CarPlay
         }
         button("Bağlantı ayarları") {
             AlertDialog.Builder(this).setTitle("CarPlay bağlantı ayarları")
-                .setItems(arrayOf("Alıcının Bluetooth adresi", "Gelişmiş: yalnız keşif testi")) { _, choice ->
-                    if (choice == 0) configureHostAddress() else AlertDialog.Builder(this)
+                .setItems(arrayOf("Alıcının Bluetooth adresi", "Gelişmiş: yalnız keşif testi", CarPlayWiredSettingsDialog.TITLE)) { _, choice ->
+                    if (choice == 0) configureHostAddress()
+                    else if (choice == 2) CarPlayWiredSettingsDialog.show(this)
+                    else AlertDialog.Builder(this)
                         .setMessage("Bu test yalnız araç listesinde görünürlüğü kontrol eder; CarPlay görüntüsü başlatmaz. Mevcut oturum kapatılacak.")
                         .setPositiveButton("Keşfi dene") { _, _ -> stopReceiver(); startDiscovery() }
                         .setNegativeButton("Vazgeç", null).show()
