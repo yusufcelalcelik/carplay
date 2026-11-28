@@ -105,7 +105,7 @@ class BoostHysteresisTest {
         return out
     }
 
-    private fun want(s: Float?) = SpeedVolumePolicy.boostAt(s, 6, 90)
+    private fun want(s: Float?) = SpeedBands(10, 15, 1, 6).boostAt(s)
 
     @Test fun `a boost step needs two seconds of stability`() {
         val h = BoostHysteresis()
@@ -136,7 +136,7 @@ class BoostHysteresisTest {
         var prev = settled
         // boundary between steps is at 7.5 km/h * odd numbers; wobble across the one near 60
         repeat(120) { i ->
-            val v = if (i % 2 == 0) 52.4f else 52.6f
+            val v = if (i % 2 == 0) 54.6f else 55.4f
             val b = h.update(t, v, want(v)); t += 500
             if (b != prev) { changes++; prev = b }
         }
@@ -181,6 +181,34 @@ class BoostHysteresisTest {
         h.reset()
         assertEquals(0, h.boost)
         assertNotNull(h.update(0, 90f, want(90f)))
+        assertEquals(0, h.boost)
+    }
+}
+
+class SpeedBandsHysteresisTest {
+    private val bands = SpeedBands()
+
+    @Test fun `wobbling around a band edge with sticky down threshold never flaps`() {
+        val h = BoostHysteresis()
+        var t = 0L
+        repeat(40) { h.update(t, 55f, bands.boostAt(55f, h.boost)); t += 500 }
+        assertEquals(2, h.boost)
+        var changes = 0
+        var prev = h.boost
+        repeat(120) { i ->
+            val v = if (i % 2 == 0) 49.2f else 50.8f
+            val b = h.update(t, v, bands.boostAt(v, h.boost)); t += 500
+            if (b != prev) { changes++; prev = b }
+        }
+        assertEquals(0, changes)
+    }
+
+    @Test fun `slowing below start returns boost to zero`() {
+        val h = BoostHysteresis()
+        var t = 0L
+        repeat(60) { h.update(t, 90f, bands.boostAt(90f, h.boost)); t += 500 }
+        assertEquals(5, h.boost)
+        repeat(80) { h.update(t, 30f, bands.boostAt(30f, h.boost)); t += 500 }
         assertEquals(0, h.boost)
     }
 }

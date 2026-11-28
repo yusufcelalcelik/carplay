@@ -135,7 +135,7 @@ internal class BoostHysteresis(
 
     companion object {
         const val STABLE_MS = 2000L
-        const val MIN_SPEED_CHANGE_KMH = 5f
+        const val MIN_SPEED_CHANGE_KMH = 1f
         const val MIN_STEP_INTERVAL_MS = 1500L
         const val STANDSTILL_STEP_INTERVAL_MS = 4000L
         const val DROPOUT_HOLD_MS = 5000L

@@ -302,24 +302,26 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         }
         advanced.add(SettingItem.InfoBanner("speedStatus", R.string.fiorino_speed_volume,
             "${getString(volumeOutput)} · $speedStatus" + (clockText?.let { " · $it" } ?: "")))
+        advanced.add(SettingItem.SliderSettingEntry("speedStart", R.string.fiorino_speed_start,
+            getString(R.string.fiorino_speed_kmh, settings.speedVolumeStartKmh), settings.speedVolumeStartKmh.toFloat(), 10f, 100f, 5f) {
+            settings.speedVolumeStartKmh = it.toInt()
+        })
+        advanced.add(SettingItem.SliderSettingEntry("speedEvery", R.string.fiorino_speed_every,
+            getString(R.string.fiorino_speed_kmh, settings.speedVolumeEveryKmh), settings.speedVolumeEveryKmh.toFloat(), 5f, 30f, 5f) {
+            settings.speedVolumeEveryKmh = it.toInt()
+        })
+        advanced.add(SettingItem.SliderSettingEntry("speedStepsPerBand", R.string.fiorino_speed_steps_per_band,
+            "+${settings.speedVolumeStepsPerBand}", settings.speedVolumeStepsPerBand.toFloat(), 1f, 3f, 1f) {
+            settings.speedVolumeStepsPerBand = it.toInt()
+        })
         advanced.add(SettingItem.SliderSettingEntry("speedBoost", R.string.fiorino_speed_boost,
-            "${settings.speedVolumeBoost}", settings.speedVolumeBoost.toFloat(), 0f, 6f, 1f) {
-            settings.speedVolumeBoost = it.toInt()
+            "+${settings.speedVolumeMaxBoost}", settings.speedVolumeMaxBoost.toFloat(), 1f, 12f, 1f) {
+            settings.speedVolumeMaxBoost = it.toInt()
         })
-        val speedOptions = (30..150 step 15).toList()
-        advanced.add(SettingItem.SettingEntry("speedFullBoost", R.string.fiorino_speed_full_boost,
-            getString(R.string.fiorino_speed_kmh, settings.speedVolumeFullBoostKmh)) {
-            MaterialAlertDialogBuilder(this).setTitle(R.string.fiorino_speed_full_boost)
-                .setSingleChoiceItems(
-                    speedOptions.map { getString(R.string.fiorino_speed_kmh, it) }.toTypedArray(),
-                    speedOptions.indexOf(settings.speedVolumeFullBoostKmh)
-                ) { dialog, index ->
-                    settings.speedVolumeFullBoostKmh = speedOptions[index]
-                    dialog.dismiss()
-                    updatePreferences()
-                }
-                .setNegativeButton(android.R.string.cancel, null).show()
-        })
+        val bands = SpeedBands(settings.speedVolumeStartKmh, settings.speedVolumeEveryKmh,
+            settings.speedVolumeStepsPerBand, settings.speedVolumeMaxBoost)
+        advanced.add(SettingItem.InfoBanner("speedBandsExample", R.string.fiorino_speed_bands_example,
+            getString(R.string.fiorino_speed_bands_example, speedBandsExample(bands))))
         advanced.add(SettingItem.CategoryHeader("microphone", R.string.microphone_settings))
         advanced.add(SettingItem.ToggleSettingEntry("autoMicrophone", R.string.fiorino_auto_microphone, null,
             settings.automaticMicrophone) { settings.automaticMicrophone = it; updatePreferences() })
@@ -463,5 +465,19 @@ class FiorinoSettingsActivity : VehiclePreferencesActivity() {
         testing = false
         try { testRecord?.stop() } catch (_: Exception) { }
         super.onStop()
+    }
+
+    private fun speedBandsExample(bands: SpeedBands): String {
+        val parts = ArrayList<String>()
+        var last = 0
+        var speed = bands.startKmh
+        while (parts.size < 4 && speed <= 250) {
+            val boost = bands.boostAt(speed.toFloat())
+            if (boost == last) break
+            parts += "$speed km/sa'da +$boost"
+            last = boost
+            speed += bands.everyKmh
+        }
+        return parts.joinToString(", ") + if (last > 0 && bands.boostAt(speed.toFloat()) == last && parts.size < 4) "" else " …"
     }
 }

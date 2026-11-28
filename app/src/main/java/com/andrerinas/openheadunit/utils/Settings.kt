@@ -141,13 +141,22 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("fiorino-speed-volume", true)
         set(value) { prefs.edit().putBoolean("fiorino-speed-volume", value).apply() }
 
-    var speedVolumeBoost: Int
-        get() = prefs.getInt("fiorino-speed-volume-boost", 3).coerceIn(0, 6)
-        set(value) { prefs.edit().putInt("fiorino-speed-volume-boost", value.coerceIn(0, 6)).apply() }
+    // The old "fiorino-speed-volume-boost" / "-full-boost-kmh" keys are no longer read.
+    var speedVolumeStartKmh: Int
+        get() = prefs.getInt("fiorino-speed-volume-start-kmh", 40).coerceIn(10, 100)
+        set(value) { prefs.edit().putInt("fiorino-speed-volume-start-kmh", value.coerceIn(10, 100)).apply() }
 
-    var speedVolumeFullBoostKmh: Int
-        get() = prefs.getInt("fiorino-speed-volume-full-boost-kmh", 90).coerceIn(30, 150)
-        set(value) { prefs.edit().putInt("fiorino-speed-volume-full-boost-kmh", value.coerceIn(30, 150)).apply() }
+    var speedVolumeEveryKmh: Int
+        get() = prefs.getInt("fiorino-speed-volume-every-kmh", 10).coerceIn(5, 30)
+        set(value) { prefs.edit().putInt("fiorino-speed-volume-every-kmh", value.coerceIn(5, 30)).apply() }
+
+    var speedVolumeStepsPerBand: Int
+        get() = prefs.getInt("fiorino-speed-volume-steps-per-band", 1).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt("fiorino-speed-volume-steps-per-band", value.coerceIn(1, 3)).apply() }
+
+    var speedVolumeMaxBoost: Int
+        get() = prefs.getInt("fiorino-speed-volume-max-boost", 5).coerceIn(1, 12)
+        set(value) { prefs.edit().putInt("fiorino-speed-volume-max-boost", value.coerceIn(1, 12)).apply() }
 
     /** Wi-Fi debug server (port 8765, PIN protected). On in debug builds, off in release. */
     var fiorinoWifiDebug: Boolean

@@ -106,9 +106,9 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                 restore()
                             } else {
                                 val speed = VehicleSpeed.current()
-                                val referenceSpeed = settings.speedVolumeFullBoostKmh
                                 val nowMs = android.os.SystemClock.elapsedRealtime()
-                                val wanted = SpeedVolumePolicy.boostAt(speed, settings.speedVolumeBoost, referenceSpeed)
+                                val wanted = SpeedBands(settings.speedVolumeStartKmh, settings.speedVolumeEveryKmh,
+                                    settings.speedVolumeStepsPerBand, settings.speedVolumeMaxBoost).boostAt(speed, hysteresis.boost)
                                 val boost = hysteresis.update(nowMs, speed, wanted)
                                 if (debugLimiter.allow("speed", nowMs) > 0) {
                                     val snap = VehicleSpeed.snapshot()
