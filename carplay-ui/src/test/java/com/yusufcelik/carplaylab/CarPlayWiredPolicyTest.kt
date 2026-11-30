@@ -41,6 +41,27 @@ class CarPlayWiredPolicyTest {
     @Test fun `re-enumeration during a live session is ignored`() = assertEquals(CarPlayWiredPolicy.Route.ALREADY_RUNNING, route(running = true))
     @Test fun `Android 6 and older are refused`() = assertEquals(CarPlayWiredPolicy.Route.UNSUPPORTED_OS, route(sdk = 23))
 
+    @Test fun `a drop with the iPhone still plugged in is retried`() {
+        assertEquals(CarPlayWiredPolicy.Recovery.RETRY, CarPlayWiredPolicy.recovery(iphoneAttached = true, failuresInARow = 1))
+        assertEquals(CarPlayWiredPolicy.Recovery.RETRY,
+            CarPlayWiredPolicy.recovery(iphoneAttached = true, failuresInARow = CarPlayWiredPolicy.MAX_RECOVERIES))
+    }
+    @Test fun `an unplugged iPhone ends the session`() =
+        assertEquals(CarPlayWiredPolicy.Recovery.GIVE_UP, CarPlayWiredPolicy.recovery(iphoneAttached = false, failuresInARow = 1))
+    @Test fun `too many drops in a row stop the retries until the next plug-in`() =
+        assertEquals(CarPlayWiredPolicy.Recovery.GIVE_UP,
+            CarPlayWiredPolicy.recovery(iphoneAttached = true, failuresInARow = CarPlayWiredPolicy.MAX_RECOVERIES + 1))
+    @Test fun `the retry wait backs off to fifteen seconds`() {
+        assertEquals(listOf(1_000L, 1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 15_000L, 15_000L),
+            listOf(0, 1, 2, 3, 4, 5, 6, 50).map(CarPlayWiredPolicy::recoveryDelayMillis))
+    }
+    @Test fun `the whole retry budget stays under two minutes`() {
+        val total = (1..CarPlayWiredPolicy.MAX_RECOVERIES).sumOf(CarPlayWiredPolicy::recoveryDelayMillis)
+        assertTrue("total=$total", total < 120_000L)
+    }
+    @Test fun `the control session ending is logged for wired`() =
+        assertNotNull(CarPlayWiredPolicy.describe(CarPlayStatus.ControlEnded))
+
     @Test fun `the setting is on by default and persists`() {
         assertTrue(CarPlayWiredPolicy.autoOnUsb(app))
         CarPlayWiredPolicy.setAutoOnUsb(app, false)

@@ -28,6 +28,13 @@ class CarPlaySessionService : Service() {
     private var stopped = false
     /** True for a session started by an iPhone on USB; the engine runs WIRED and there is no Bluetooth peer. */
     private var wired = false
+    /** Bumped for each engine instance; callbacks from a retired one are dropped. */
+    private var generation = 0
+    /** Wired drops since the last rendered frame; see [CarPlayWiredPolicy.recovery]. */
+    private var wiredFailures = 0
+    private var wiredRecoveryPending = false
+    private val wiredCheck = Runnable { checkWiredRecovery() }
+    private val wiredStop = Runnable { if (!stopped) stopSelf() }
     private var retries = 0
     private var attemptStartedMs = 0L
     private var message = "CarPlay hazırlanıyor…"
@@ -116,6 +123,8 @@ class CarPlaySessionService : Service() {
                 if (value is String) pairings.save(key.removePrefix("pair."), Base64.decode(value, Base64.NO_WRAP))
             }
             val id = identity.publicKey.take(6).joinToString(":") { "%02X".format(it.toInt() and 255) }
+            val gen = ++generation
+            fun post(block: () -> Unit) = postFor(gen, block)
             val config = CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
                 identification = Iap2IdentificationConfig("Fiorino Auto", "Fiorino", "Fiorino", identity.pairingId, "1.4.1", "1", 0, language = "tr"),
                 label = "Fiorino Auto", hostName = "fiorino-carplay",
@@ -133,16 +142,18 @@ class CarPlaySessionService : Service() {
                         if (observers.isEmpty() && Build.VERSION.SDK_INT < 29) runCatching {
                             startActivity(Intent(this@CarPlaySessionService, CarPlayReceiverActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         } } }
-                    override fun onVideoFrameRendered(session: AirPlaySession) { post { videoActive = true; active = true; connecting = false; retries = 0; publish("CarPlay görüntü akışı başladı."); if (wired) CarPlayLog.i("wired: ilk video karesi çizildi"); Log.i("FiorinoCarPlay", "firstFrameMs=${SystemClock.elapsedRealtime() - attemptStartedMs}") } }
-                    override fun onSessionEnded(session: AirPlaySession) { post { if (connecting) return@post; active = false; videoActive = false; connecting = false; if (wired) endWired("iPhone bağlantısı kesildi.") else scheduleRetry("iPhone bağlantısı kesildi.") } }
-                    override fun onTransportError(message: String) { post { active = false; connecting = false; if (wired) endWired("CarPlay USB hatası: $message") else scheduleRetry("CarPlay bağlantısı kesildi.") } }
+                    override fun onVideoFrameRendered(session: AirPlaySession) { post { if (wired && !videoActive) { wiredFailures = 0; CarPlayLog.i("wired: ilk video karesi çizildi") }; videoActive = true; active = true; connecting = false; retries = 0; publish("CarPlay görüntü akışı başladı."); Log.i("FiorinoCarPlay", "firstFrameMs=${SystemClock.elapsedRealtime() - attemptStartedMs}") } }
+                    override fun onSessionEnded(session: AirPlaySession) { post { if (connecting) return@post; active = false; videoActive = false; connecting = false; if (wired) wiredLost("iPhone bağlantısı kesildi.") else scheduleRetry("iPhone bağlantısı kesildi.") } }
+                    override fun onTransportError(message: String) { post { active = false; connecting = false; if (wired) wiredLost("CarPlay USB hatası: $message") else scheduleRetry("CarPlay bağlantısı kesildi.") } }
                 }, CarPlayMediaEngine(media, microphoneEnabled = true), reportStatus = { status -> post {
                     if (wired) CarPlayWiredPolicy.describe(status)?.let {
                         if (status is CarPlayStatus.Failed) CarPlayLog.e(it) else CarPlayLog.i(it)
                     }
                     when (status) {
                         is CarPlayStatus.Failed -> { active = false; videoActive = false; connecting = false
-                            if (wired) endWired("CarPlay bağlantısı kurulamadı: ${status.message}") else scheduleRetry("CarPlay bağlantısı kurulamadı.") }
+                            if (wired) wiredLost("CarPlay bağlantısı kurulamadı: ${status.message}") else scheduleRetry("CarPlay bağlantısı kurulamadı.") }
+                        // Wired only: the iAP2 control loop is gone, so the session behind it is too.
+                        CarPlayStatus.ControlEnded -> if (wired) { active = false; videoActive = false; connecting = false; wiredLost("CarPlay kontrol oturumu sona erdi.") }
                         CarPlayStatus.MfiReady -> publish("Yerel imzalama hazır; iPhone yanıtı bekleniyor.")
                         CarPlayStatus.StartingHotspot -> publish("CarPlay Wi-Fi ağı hazırlanıyor…")
                         is CarPlayStatus.HotspotReady -> publish("Wi-Fi hazır: ${status.band}, kanal ${status.channel}")
@@ -160,11 +171,73 @@ class CarPlaySessionService : Service() {
             stopSelf()
         }
     }
+    /**
+     * A wired link dropped. The engine instance is retired (a failed wired bring-up leaves no state worth reusing) and,
+     * after a short wait, the bus decides: iPhone still there means a new engine on the same cable, gone means unplugged.
+     * The engine reports one drop several ways (transport error, session end, Failed); only the first counts.
+     */
+    private fun wiredLost(reason: String) {
+        if (stopped || wiredRecoveryPending) return
+        wiredRecoveryPending = true
+        active = false; videoActive = false; connecting = false
+        wiredFailures++
+        retireController()
+        val wait = CarPlayWiredPolicy.recoveryDelayMillis(wiredFailures)
+        CarPlayLog.w("wired: bağlantı koptu ($reason) kopma=$wiredFailures/${CarPlayWiredPolicy.MAX_RECOVERIES}; ${wait} ms sonra USB kontrol edilecek")
+        publish("$reason USB kontrol ediliyor…")
+        handler.removeCallbacks(wiredCheck)
+        handler.postDelayed(wiredCheck, wait)
+    }
+    private fun checkWiredRecovery() {
+        if (stopped || !wiredRecoveryPending) return
+        wiredRecoveryPending = false
+        val attached = iphoneOnUsb()
+        when (CarPlayWiredPolicy.recovery(attached, wiredFailures)) {
+            CarPlayWiredPolicy.Recovery.RETRY -> {
+                CarPlayLog.i("wired: iPhone hâlâ takılı; CarPlay yeniden kuruluyor (deneme $wiredFailures/${CarPlayWiredPolicy.MAX_RECOVERIES})")
+                publish("iPhone hâlâ takılı; CarPlay yeniden bağlanıyor…")
+                beginAttempt()
+            }
+            CarPlayWiredPolicy.Recovery.GIVE_UP -> endWired(
+                if (attached) "CarPlay $wiredFailures kez üst üste koptu; kabloyu çıkarıp yeniden tak." else "iPhone USB'den çıkarıldı.")
+        }
+    }
+    /** An Apple phone on the head unit's bus right now, by the same test the attach handler uses. */
+    private fun iphoneOnUsb(): Boolean = runCatching {
+        (getSystemService(USB_SERVICE) as android.hardware.usb.UsbManager).deviceList.values.any { d ->
+            CarPlayWiredPolicy.isIphone(d.vendorId, d.productId) &&
+                CarPlayWiredPolicy.looksLikePhone((0 until d.interfaceCount).map { d.getInterface(it).interfaceClass })
+        }
+    }.getOrDefault(false)
+    /** The iPhone was plugged in (again) while this wired service is still up: connect now instead of waiting or ending. */
+    private fun onWiredAttach() {
+        if (stopped || !wired) return
+        handler.removeCallbacks(wiredStop)
+        if (active || connecting) return
+        handler.removeCallbacks(wiredCheck)
+        wiredRecoveryPending = false
+        wiredFailures = 0
+        CarPlayLog.i("wired: iPhone takıldı; hemen bağlanılıyor")
+        beginAttempt()
+    }
     /** A wired session lives as long as the cable: when it ends the service goes, and the next attach starts a new one. */
     private fun endWired(reason: String) {
         CarPlayLog.w("wired: oturum bitti ($reason)")
         publish(reason)
-        handler.postDelayed({ if (!stopped) stopSelf() }, 1500)
+        handler.removeCallbacks(wiredStop)
+        handler.postDelayed(wiredStop, 1500)
+    }
+    /** Hands the current engine and sink to a background teardown; a later [beginAttempt] waits for it to finish. */
+    private fun retireController() {
+        val old = controller; val oldSink = sink; controller = null; sink = null
+        generation++
+        val previousRetirement = retiring
+        if (old != null || oldSink != null || previousRetirement?.isAlive == true) {
+            retiring = Thread {
+                previousRetirement?.join()
+                try { old?.close() } finally { oldSink?.close() }
+            }.also { it.start() }
+        }
     }
     private fun installLocalIdentity() {
         val directory = File(noBackupFilesDir, LocalMfiAuthenticationClient.DIRECTORY)
@@ -184,6 +257,7 @@ class CarPlaySessionService : Service() {
         handler.postDelayed(retry, wait)
     }
     private fun post(block: () -> Unit) { handler.post { if (!stopped) block() } }
+    private fun postFor(gen: Int, block: () -> Unit) { handler.post { if (!stopped && gen == generation) block() } }
     private fun publish(text: String) { message = text; if (wired) CarPlayLog.i("wired: $text") else Log.i("FiorinoCarPlay", text); observers.toList().forEach { it.update(message, controller, sink, videoActive) } }
     private var videoActive = false
     private var displayProfile: CarPlayDisplayProfile? = null
@@ -213,16 +287,9 @@ class CarPlaySessionService : Service() {
     }
     override fun onDestroy() {
         stopped = true; handler.removeCallbacksAndMessages(null); unregisterReceiver(wakeReceiver)
-        val old = controller; val oldSink = sink; controller = null; sink = null; active = false; videoActive = false
+        retireController(); active = false; videoActive = false
         publish("CarPlay alıcısı durduruldu."); if (instance === this) instance = null
         if (wired) { restoreProtocol(this); wiredListener?.invoke(false) }
-        val previousRetirement = retiring
-        if (old != null || oldSink != null || previousRetirement?.isAlive == true) {
-            retiring = Thread {
-                previousRetirement?.join()
-                try { old?.close() } finally { oldSink?.close() }
-            }.also { it.start() }
-        }
         super.onDestroy()
     }
     companion object {
@@ -234,6 +301,8 @@ class CarPlaySessionService : Service() {
         /** Told true when a wired session is requested and false when its service is gone. Set by the host app. */
         @Volatile var wiredListener: ((Boolean) -> Unit)? = null
         fun isWiredRunning() = instance?.wired == true
+        /** An iPhone attach the launcher did not start a session for, because a wired one is still up: let it act on it. */
+        fun onWiredAttach() { instance?.let { s -> s.handler.post { s.onWiredAttach() } } }
         /**
          * Starts the engine's WIRED path for the iPhone on USB. CarPlay takes ownership of the receiver for the
          * length of the session (so Android Auto does not reclaim it); the earlier choice is put back afterwards.

@@ -38,6 +38,23 @@ object CarPlayWiredPolicy {
         else -> Route.START
     }
 
+    /** What a wired session does after its link drops: bring CarPlay up again on the same cable, or end until the next plug-in. */
+    enum class Recovery { RETRY, GIVE_UP }
+
+    /** Lost links in a row (no video frame in between) after which the session stops trying until the cable is plugged in again. */
+    const val MAX_RECOVERIES = 8
+
+    /**
+     * A drop with the iPhone still on the bus (a USB glitch, the iPhone ending its CarPlay side, a stalled start) is
+     * retried on the same cable; an iPhone that is gone was unplugged, and its next attach starts a fresh session.
+     */
+    fun recovery(iphoneAttached: Boolean, failuresInARow: Int): Recovery =
+        if (iphoneAttached && failuresInARow <= MAX_RECOVERIES) Recovery.RETRY else Recovery.GIVE_UP
+
+    /** Wait before checking the bus again after the [failuresInARow]th drop: 1, 2, 4, 8 s, then 15 s. */
+    fun recoveryDelayMillis(failuresInARow: Int): Long =
+        if (failuresInARow <= 1) 1_000L else minOf(15_000L, 1_000L shl minOf(failuresInARow - 1, 4))
+
     fun autoOnUsb(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_ON_USB, true)
 

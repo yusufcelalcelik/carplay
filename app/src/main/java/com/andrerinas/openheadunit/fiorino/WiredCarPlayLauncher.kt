@@ -59,7 +59,12 @@ object WiredCarPlayLauncher {
             CarPlaySessionService.isWiredRunning() || launching, interfaceClasses(device),
         )
         AppLog.i("CarPlay wired: attach decision = $route")
-        if (route == CarPlayWiredPolicy.Route.START) start(app)
+        when (route) {
+            CarPlayWiredPolicy.Route.START -> start(app)
+            // A session that is waiting to retry or about to end after a drop reconnects now instead.
+            CarPlayWiredPolicy.Route.ALREADY_RUNNING -> CarPlaySessionService.onWiredAttach()
+            else -> Unit
+        }
         return true
     }
 
