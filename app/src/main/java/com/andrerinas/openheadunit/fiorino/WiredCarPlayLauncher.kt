@@ -34,6 +34,11 @@ object WiredCarPlayLauncher {
                 UsbBtDongleManager.resumeAfterYield(app)
             }
         }
+        // Speed volume for CarPlay, wired and wireless alike, the same way Android Auto gets it.
+        CarPlaySessionService.runningListener = { running ->
+            if (running) SpeedVolumeOwners.acquire(app, SpeedVolumeOwners.CARPLAY)
+            else SpeedVolumeOwners.release(app, SpeedVolumeOwners.CARPLAY)
+        }
         // A killed process cannot restore the projection choice a wired session replaced.
         if (Build.VERSION.SDK_INT >= 24 && isUnlocked(app)) CarPlaySessionService.restoreProtocol(app)
     }

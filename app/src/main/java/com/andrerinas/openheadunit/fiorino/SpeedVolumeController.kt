@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Owns the receiver volume while Android Auto is connected. */
+/** Owns the receiver volume while a projection session (Android Auto or CarPlay) holds [SpeedVolumeOwners]. */
 internal class SpeedVolumeController(context: Context, private val settings: Settings, private val scope: CoroutineScope) {
     enum class Output { ANDROID, MICRONTEK, UNAVAILABLE }
 
@@ -118,12 +118,16 @@ internal class SpeedVolumeController(context: Context, private val settings: Set
                                 if (microntek != null) {
                                     val policy = microntekPolicy ?: MicrontekVolumePolicy().also { microntekPolicy = it }
                                     val reading = microntek.read()
-                                    val next = policy.next(reading, microntek.maximum, boost)
+                                    val next = policy.next(reading, microntek.maximum, boost, nowMs)
                                     if (next != null) {
+                                        val again = next == policy.commandedStep
                                         ensureActive()
                                         microntek.write(next)
-                                        policy.applied(next)
-                                        AppLog.d("Fiorino speed volume: speed km/h=$speed (${VehicleSpeed.currentSource()?.label}), Microntek command step=$next")
+                                        policy.applied(next, nowMs)
+                                        if (!again) AppLog.i("Fiorino speed volume: speed km/h=$speed (${VehicleSpeed.currentSource()?.label}), " +
+                                            "knob=${reading.step} boost=$boost, Microntek command step=$next")
+                                        else if (debugLimiter.allow("reassert", nowMs) > 0)
+                                            AppLog.d("Fiorino speed volume: boost re-sent step=$next (knob=${reading.step}) in case the unit reset the amplifier")
                                     }
                                 } else if (!audio.isVolumeFixed) {
                                     val policy = androidPolicy ?: SpeedVolumePolicy().also { androidPolicy = it }

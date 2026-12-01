@@ -87,7 +87,6 @@ import androidx.media.session.MediaButtonReceiver
 import com.andrerinas.openheadunit.connection.usb.UsbDeviceCompat
 import com.andrerinas.openheadunit.connection.usb.UsbLinkLossRecheckPolicy
 import com.andrerinas.openheadunit.connection.usb.UsbReceiver
-import com.andrerinas.openheadunit.location.GpsLocationService
 import com.andrerinas.openheadunit.utils.LocaleHelper
 import com.andrerinas.openheadunit.utils.LogExporter
 import com.andrerinas.openheadunit.utils.NightModeManager
@@ -1207,10 +1206,6 @@ class AapService : Service() {
         }
     }
 
-    private val speedVolume by lazy {
-        com.andrerinas.openheadunit.fiorino.SpeedVolumeController(this, App.provide(this).settings, serviceScope)
-    }
-
     override fun onCreate() {
         super.onCreate()
         if (Settings(this).fiorinoUsbLog) com.andrerinas.openheadunit.utils.UsbLogWriter.start(this)
@@ -1612,8 +1607,8 @@ class AapService : Service() {
 
         // Start GpsLocationService and NightModeManager sensor tracking
         AppLog.i("AapService: Starting GpsLocationService and NightModeManager since connection is established")
-        speedVolume.start()
-        startService(GpsLocationService.intent(this))
+        // Shared with CarPlay: speed volume and GPS run while any projection session holds them.
+        com.andrerinas.openheadunit.fiorino.SpeedVolumeOwners.acquire(this, com.andrerinas.openheadunit.fiorino.SpeedVolumeOwners.ANDROID_AUTO)
         nightModeManager?.start()
 
         serviceScope.launch { commManager.startHandshake() }
@@ -1957,8 +1952,7 @@ class AapService : Service() {
 
         // Stop GpsLocationService and NightModeManager sensor tracking
         AppLog.i("AapService: Stopping GpsLocationService and NightModeManager since connection is disconnected")
-        speedVolume.stop()
-        stopService(GpsLocationService.intent(this))
+        com.andrerinas.openheadunit.fiorino.SpeedVolumeOwners.release(this, com.andrerinas.openheadunit.fiorino.SpeedVolumeOwners.ANDROID_AUTO)
         nightModeManager?.stop()
 
         carKeysManager.onSessionEnded()
@@ -3602,8 +3596,7 @@ class AapService : Service() {
         MicRecorder.foregroundClaim = null
         commManager.destroy()
         nightModeManager?.stop()
-        speedVolume.stop()
-        stopService(GpsLocationService.intent(this))
+        com.andrerinas.openheadunit.fiorino.SpeedVolumeOwners.release(this, com.andrerinas.openheadunit.fiorino.SpeedVolumeOwners.ANDROID_AUTO)
         try {
             unregisterReceiver(nightModeUpdateReceiver)
             unregisterReceiver(sensorRefreshReceiver)

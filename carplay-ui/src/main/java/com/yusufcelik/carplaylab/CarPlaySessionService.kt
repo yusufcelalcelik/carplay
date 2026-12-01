@@ -49,6 +49,7 @@ class CarPlaySessionService : Service() {
         preferences.getBoolean("auto-connect", true), selected(this), preferences.getBoolean("paused", false), active, connecting)
     override fun onCreate() {
         super.onCreate(); instance = this
+        runCatching { runningListener?.invoke(true) }
         val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_USER_PRESENT) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(wakeReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(wakeReceiver, filter)
@@ -290,6 +291,7 @@ class CarPlaySessionService : Service() {
         retireController(); active = false; videoActive = false
         publish("CarPlay alıcısı durduruldu."); if (instance === this) instance = null
         if (wired) { restoreProtocol(this); wiredListener?.invoke(false) }
+        runCatching { runningListener?.invoke(false) }
         super.onDestroy()
     }
     companion object {
@@ -300,6 +302,8 @@ class CarPlaySessionService : Service() {
         private const val WIRED_PLACEHOLDER_BT_MAC = "02:00:00:00:00:01"
         /** Told true when a wired session is requested and false when its service is gone. Set by the host app. */
         @Volatile var wiredListener: ((Boolean) -> Unit)? = null
+        /** Told true when the CarPlay service starts and false when it is gone (wired or wireless). Set by the host app. */
+        @Volatile var runningListener: ((Boolean) -> Unit)? = null
         fun isWiredRunning() = instance?.wired == true
         /** An iPhone attach the launcher did not start a session for, because a wired one is still up: let it act on it. */
         fun onWiredAttach() { instance?.let { s -> s.handler.post { s.onWiredAttach() } } }
